@@ -1,0 +1,23 @@
+# Main Booster Liquid Engine "Valkyrie-M1" (height = 1.8m, top attach r = 1.0m, z in [0, 1.8])
+# Top thrust mounting plate
+mount_plate = cyl(1.0, 0.16, segs=36) | align_z0(1.64) | mat("mount_steel", color=(0.24, 0.27, 0.32), metallic=0.80, roughness=0.30) | group("engine_main/mount")
+
+# Gimbal actuator shroud & turbopump housing
+pump_core = cyl(0.56, 0.44, segs=24) | align_z0(1.20) | mat("turbopump_dark", color=(0.18, 0.20, 0.24), metallic=0.85, roughness=0.32) | group("engine_main/pump_core")
+
+# Combustion chamber throat collar
+chamber = cyl(0.34, 0.22, segs=32) | align_z0(0.98) | mat("inconel", color=(0.48, 0.44, 0.40), metallic=0.90, roughness=0.28) | group("engine_main/chamber")
+
+# Hollow parabolic regenerative-cooled nozzle bell (z=0.0 to z=1.02)
+nozzle_bell = revolve([
+  (0.68, 0.00), (0.74, 0.00), (0.66, 0.32), (0.50, 0.68), (0.34, 0.98),
+  (0.24, 0.98), (0.20, 0.84), (0.41, 0.62), (0.57, 0.30), (0.68, 0.00)
+], segs=40) | mat("nozzle_metal", color=(0.36, 0.38, 0.43), metallic=0.92, roughness=0.26) | group("engine_main/bell")
+
+# Copper-bronze cooling manifold bands
+_band = pipe(0.60, 0.56, 0.05) | mat("copper_manifold", color=(0.76, 0.46, 0.26), metallic=0.88, roughness=0.24)
+inst(_band, at=[(0,0,0.42), (0,0,0.18)], scale=[(1.0, 1.0, 1.0), (1.16, 1.16, 1.0)], group="engine_main/manifolds", name="cooling_band")
+
+# 4 hydraulic gimbal struts
+_strut = cyl(0.055, 0.50, segs=12) | align_z0(1.16) | mat("chrome_rod", color=(0.82, 0.85, 0.90), metallic=0.95, roughness=0.15)
+inst(_strut, at=[(0.66, 0, 0), (-0.66, 0, 0), (0, 0.66, 0), (0, -0.66, 0)], group="engine_main/struts", name="gimbal_strut")

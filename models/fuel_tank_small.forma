@@ -1,0 +1,14 @@
+# Small Cryo Fuel Tank (height = 2.0m, radius = 1.0m, z in [0, 2.0])
+bot_ring = cyl(1.0, 0.14, segs=36) | align_z0(0.0) | mat("tank_frame", color=(0.26, 0.29, 0.34), metallic=0.72, roughness=0.32) | group("fuel_tank_small/bot_ring")
+
+hull_low = cyl(0.99, 0.68, segs=36) | align_z0(0.14) | mat("hull_white", color=(0.92, 0.94, 0.96), metallic=0.08, roughness=0.30) | group("fuel_tank_small/hull_low")
+
+# Orange LOX cryo band
+lox_band = cyl(1.005, 0.26, segs=36) | align_z0(0.82) | mat("cryo_amber", color=(0.90, 0.42, 0.12), metallic=0.15, roughness=0.40) | group("fuel_tank_small/lox_band")
+
+hull_high = cyl(0.99, 0.78, segs=36) | align_z0(1.08) | mat("hull_white", color=(0.92, 0.94, 0.96), metallic=0.08, roughness=0.30) | group("fuel_tank_small/hull_high")
+
+top_ring = cyl(1.0, 0.14, segs=36) | align_z0(1.86) | mat("tank_frame", color=(0.26, 0.29, 0.34), metallic=0.72, roughness=0.32) | group("fuel_tank_small/top_ring")
+
+# External propellant feedline raceway
+feedline = cyl(0.055, 1.72, segs=16) | align_z0(0.14) | move(1.01, 0, 0) | mat("feed_steel", color=(0.68, 0.72, 0.78), metallic=0.88, roughness=0.25) | group("fuel_tank_small/feedline")

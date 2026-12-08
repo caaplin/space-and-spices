@@ -1,0 +1,21 @@
+# Large Main-Stage Fuel Tank (height = 4.0m, radius = 1.0m, z in [0, 4.0])
+bot_skirt = cyl(1.0, 0.22, segs=36) | align_z0(0.0) | mat("skirt_dark", color=(0.20, 0.23, 0.28), metallic=0.75, roughness=0.35) | group("fuel_tank_large/bot_skirt")
+
+hull_s1 = cyl(0.99, 1.15, segs=36) | align_z0(0.22) | mat("hull_white", color=(0.92, 0.94, 0.96), metallic=0.08, roughness=0.30) | group("fuel_tank_large/hull_s1")
+
+# Intertank dark band with stiffening ribs
+intertank = cyl(0.975, 0.56, segs=36) | align_z0(1.37) | mat("intertank_slate", color=(0.28, 0.32, 0.38), metallic=0.60, roughness=0.38) | group("fuel_tank_large/intertank")
+
+_rib = pipe(1.01, 0.975, 0.06)
+inst(_rib, at=[(0,0,1.42), (0,0,1.65), (0,0,1.88)], group="fuel_tank_large/ribs", name="tank_rib")
+
+hull_s2 = cyl(0.99, 1.65, segs=36) | align_z0(1.93) | mat("hull_white", color=(0.92, 0.94, 0.96), metallic=0.08, roughness=0.30) | group("fuel_tank_large/hull_s2")
+
+# Cobalt-blue telemetry stripe
+stripe = cyl(1.005, 0.20, segs=36) | align_z0(3.58) | mat("aerospace_blue", color=(0.14, 0.42, 0.82), metallic=0.20, roughness=0.35) | group("fuel_tank_large/stripe")
+
+top_skirt = cyl(1.0, 0.22, segs=36) | align_z0(3.78) | mat("skirt_dark", color=(0.20, 0.23, 0.28), metallic=0.75, roughness=0.35) | group("fuel_tank_large/top_skirt")
+
+# Twin external propellant feedlines
+_pipe = cyl(0.06, 3.56, segs=16) | align_z0(0.22) | mat("feed_steel", color=(0.70, 0.74, 0.80), metallic=0.88, roughness=0.25)
+inst(_pipe, at=[(1.02, 0, 0), (-1.02, 0, 0)], group="fuel_tank_large/feedlines", name="feedline")

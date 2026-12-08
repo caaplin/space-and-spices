@@ -1,0 +1,11 @@
+# Swept Aerodynamic Stabilizer Fin (height = 1.6m, root at x=0, span out to +x = 1.1m)
+# Mounting root bracket
+root_mount = box(0.14, 0.16, 1.45) | bevel("all", 0.015, segs=1) | align_z0(0.08) | move(0.07, 0, 0) | mat("mount_dark", color=(0.22, 0.25, 0.30), metallic=0.75, roughness=0.35) | group("fin/root")
+
+# Swept delta airfoil blade extruded symmetrically in Y (thickness 0.08m)
+fin_blade = extrude2d([
+  (0.12, 0.05),
+  (1.12, 0.05),
+  (1.12, 0.42),
+  (0.12, 1.56)
+], -0.04, 0.04) | rot(90, 0, 0) | mat("aero_white", color=(0.90, 0.92, 0.95), metallic=0.12, roughness=0.30) | group("fin/blade")

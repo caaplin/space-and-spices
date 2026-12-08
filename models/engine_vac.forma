@@ -1,0 +1,15 @@
+# Vacuum Orbital Engine "Selene-V2" (height = 1.4m, top attach r = 1.0m, z in [0, 1.4])
+mount_plate = cyl(1.0, 0.14, segs=36) | align_z0(1.26) | mat("mount_steel", color=(0.24, 0.27, 0.32), metallic=0.80, roughness=0.30) | group("engine_vac/mount")
+
+# Compact orbital powerhead
+powerhead = cyl(0.42, 0.30, segs=24) | align_z0(0.96) | mat("titanium", color=(0.58, 0.60, 0.64), metallic=0.85, roughness=0.28) | group("engine_vac/powerhead")
+
+# 4 Helium COPV pressure spheres tucked under mount
+_copv = sphere(0.18) | mat("copv_blue", color=(0.18, 0.48, 0.78), metallic=0.35, roughness=0.32)
+inst(_copv, at=[(0.62, 0, 1.06), (-0.62, 0, 1.06), (0, 0.62, 1.06), (0, -0.62, 1.06)], group="engine_vac/copv", name="helium_tank")
+
+# Wide high-expansion niobium alloy vacuum nozzle bell (z=0.0 to z=0.96)
+vac_bell = revolve([
+  (0.84, 0.00), (0.88, 0.00), (0.76, 0.30), (0.56, 0.65), (0.32, 0.96),
+  (0.24, 0.96), (0.20, 0.82), (0.48, 0.60), (0.68, 0.28), (0.84, 0.00)
+], segs=40) | mat("niobium_dark", color=(0.22, 0.22, 0.26), metallic=0.90, roughness=0.34) | group("engine_vac/bell")

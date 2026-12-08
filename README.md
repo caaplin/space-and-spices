@@ -1,0 +1,55 @@
+# AETHERIA — Three.js Space Flight Simulator (v1)
+
+A modular Three.js space flight simulator featuring Forma-built 3D GLB rocket parts, an interactive Blueprint Builder, Probe Core flight control gating, Earth + Atmosphere & Moon orbital mechanics, smart fuel physics, multi-rocket entity management, and quadtree/sector spatial chunking.
+
+**Live Hosting (GitHub Pages):** `https://caaplin.github.io/space-and-spices/`
+
+## Quick Start
+
+Serve the project over a local HTTP server (required for ES modules and `.glb` loading):
+
+```bash
+python3 -m http.server 8080
+```
+
+Then open `http://localhost:8080` in a modern WebGL browser.
+
+### Run Automated Simulation Tests
+
+```bash
+node tests/run_tests.mjs
+```
+
+### Rebuild 3D GLB Assets with Forma
+
+```bash
+./models/build_assets.sh
+```
+
+## Architecture & Directory Layout
+
+- `index.html` — Orchestrates Three.js importmap, Flight View, Orbital Map, Blueprint Builder, and HUD.
+- `styles/main.css` — Aerospace HUD, Blueprint Builder, and Orbital Map styling.
+- `models/*.forma` & `models/build_assets.sh` — Forma Pipe CAD scripts generating watertight Y-up `.glb` models.
+- `assets/*.glb` — Compiled Forma 3D models (`nose_cone.glb`, `probe_core.glb`, `fuel_tank_small.glb`, `fuel_tank_large.glb`, `engine_main.glb`, `engine_vac.glb`, `fin_stabilizer.glb`, `launchpad.glb`).
+- `src/config/constants.js` — Planetary scale constants (Earth 60 km radius, 11 km atmosphere, Moon at 360 km orbit).
+- `src/parts/partCatalog.js` — Physical definitions (dry mass, fuel capacity, SL/Vac thrust & Isp, probe authority, drag factor).
+- `src/blueprint/Blueprint.js` & `BlueprintEditor.js` — Rocket assembly model, engineering stats (TWR, Δv, CoM, probe validation), presets, and live 3D GLB preview.
+- `src/physics/` — `FuelSystem.js` (smart tank drain modes, dynamic CoM & Moment of Inertia), `GravityField.js` (Earth+Moon N-body gravity + exponential atmosphere), `OrbitMath.js` (Keplerian elements + RK4 trajectory predictor), `PhysicsEngine.js`, `QuatMath.js`.
+- `src/entities/` — `RocketEntity.js` & `EntityManager.js` (multiple simultaneous rockets, non-overlapping launchpad spawn slots, active vessel switching).
+- `src/world/` — `ChunkManager.js` (Cube-Sphere Quadtree planetary LOD chunks + 3D Space Sector grid) & `CelestialBodies.js` (Earth terrain, Fresnel atmosphere halo, Moon terrain, Launchpad, starfield).
+- `src/render/` — `AssetLoader.js`, `RocketMeshBuilder.js`, `SceneRenderer.js` (floating origin + logarithmic depth + zoom 5m–680km), `OrbitalMapRenderer.js`.
+- `src/ui/HudController.js` & `src/main.js` — Telemetry console, Entity switcher, Fuel manifest, input loop.
+
+## Controls
+
+- `W` / `S`: Pitch
+- `A` / `D`: Yaw (`D` pitches east into orbital prograde)
+- `Q` / `E`: Roll
+- `Space`: Engine Ignition On/Off *(requires **Probe Core**)*
+- `Shift` / `Ctrl`: Throttle Up / Down (`Z` = 100%, `X` = Cutoff)
+- `T`: Toggle SAS Attitude Damping
+- `M`: Toggle Orbital Trajectory Map
+- `B`: Toggle Blueprint Builder
+- `[` / `]`: Switch Active Rocket Entity
+- `Scroll` or `+` / `-`: Zoom In / Out (3D camera & Orbital Map)

@@ -1,0 +1,16 @@
+# Guidance Probe Core (height = 0.8m, radius = 1.0m, z in [0, 0.8])
+bot_flange = cyl(1.0, 0.12, segs=36) | align_z0(0.0) | mat("machined_alu", color=(0.72, 0.75, 0.80), metallic=0.82, roughness=0.28) | group("probe_core/bot_flange")
+
+# Gold Kapton bus lower & upper bands
+core_bus_low = cyl(0.92, 0.22, segs=12) | align_z0(0.12) | mat("kapton_gold", color=(0.90, 0.68, 0.18), metallic=0.88, roughness=0.24) | group("probe_core/bus_low")
+
+# Glowing cyan telemetry status ring (flush stacked between bus bands)
+beacon_ring = cyl(0.95, 0.12, segs=36) | align_z0(0.34) | mat("telemetry_glow", color=(0.12, 0.88, 1.0), metallic=0.1, roughness=0.2, emissive=(0.1, 0.85, 1.0)) | group("probe_core/beacon")
+
+core_bus_high = cyl(0.92, 0.22, segs=12) | align_z0(0.46) | mat("kapton_gold", color=(0.90, 0.68, 0.18), metallic=0.88, roughness=0.24) | group("probe_core/bus_high")
+
+top_flange = cyl(1.0, 0.12, segs=36) | align_z0(0.68) | mat("machined_alu", color=(0.72, 0.75, 0.80), metallic=0.82, roughness=0.28) | group("probe_core/top_flange")
+
+# 4 Reaction-wheel & star-tracker pods instanced flush around the bus
+_pod = box(0.14, 0.22, 0.34) | bevel("all", 0.02, segs=1) | align_z0(0.23) | mat("sensor_slate", color=(0.20, 0.24, 0.30), metallic=0.65, roughness=0.35)
+inst(_pod, at=[(0.96, 0, 0), (-0.96, 0, 0), (0, 0.96, 0), (0, -0.96, 0)], rot=[(0,0,0), (0,0,180), (0,0,90), (0,0,-90)], group="probe_core/pods", name="rcs_pod")

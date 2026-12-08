@@ -1,0 +1,25 @@
+# Orbital Spaceport Launchpad Complex (ground plane at z = 0, launch deck at z = 1.2)
+# Reinforced concrete octagonal pad base (z=0..0.7)
+concrete_pad = cyl(10.5, 0.7, segs=8) | align_z0(0.0) | mat("concrete", color=(0.45, 0.46, 0.48), metallic=0.05, roughness=0.88) | group("launchpad/concrete")
+
+# Steel blast deck ring (z=0.7..1.2)
+steel_deck = pipe(4.8, 2.0, 0.5) | align_z0(0.7) | mat("blast_steel", color=(0.22, 0.24, 0.28), metallic=0.75, roughness=0.45) | group("launchpad/deck")
+
+# 4 Launch hold-down clamps around pad center (r=1.55)
+_clamp = box(0.45, 0.45, 0.65) | bevel("all", 0.03, segs=1) | align_z0(1.2) | mat("hazard_amber", color=(0.88, 0.56, 0.10), metallic=0.45, roughness=0.35)
+inst(_clamp, at=[(1.55, 0, 0), (-1.55, 0, 0), (0, 1.55, 0), (0, -1.55, 0)], group="launchpad/clamps", name="hold_clamp")
+
+# Umbilical Service Tower at x=-6.2 (z=0.7..17.5)
+tower_base = box(2.4, 2.4, 1.2) | align_z0(0.7) | move(-6.2, 0, 0) | mat("tower_steel", color=(0.30, 0.33, 0.38), metallic=0.65, roughness=0.45) | group("launchpad/tower_base")
+
+_col = box(0.28, 0.28, 15.2) | align_z0(1.9) | mat("tower_red", color=(0.76, 0.22, 0.16), metallic=0.35, roughness=0.42)
+inst(_col, at=[(-7.1, -0.9, 0), (-5.3, -0.9, 0), (-7.1, 0.9, 0), (-5.3, 0.9, 0)], group="launchpad/tower_cols", name="tower_col")
+
+_brace = box(2.08, 2.08, 0.18) | align_z0(0.0) | mat("tower_red", color=(0.76, 0.22, 0.16), metallic=0.35, roughness=0.42)
+inst(_brace, at=[(-6.2, 0, 4.5), (-6.2, 0, 8.0), (-6.2, 0, 11.5), (-6.2, 0, 15.0), (-6.2, 0, 17.0)], group="launchpad/tower_decks", name="tower_deck")
+
+# Umbilical swing arm pointing toward rocket
+swing_arm = box(4.2, 0.36, 0.32) | align_z0(11.68) | move(-3.2, 0, 0) | mat("hazard_amber", color=(0.88, 0.56, 0.10), metallic=0.5, roughness=0.35) | group("launchpad/swing_arm")
+
+# Lightning protection mast on top of tower
+mast = cone(0.14, 0.02, 2.8) | align_z0(17.18) | move(-6.2, 0, 0) | mat("chrome_mast", color=(0.82, 0.85, 0.90), metallic=0.9, roughness=0.20) | group("launchpad/mast")
