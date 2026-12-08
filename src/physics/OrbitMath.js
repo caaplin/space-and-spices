@@ -86,21 +86,25 @@ export function computeOrbitalElements(pos, vel, t) {
 }
 
 /**
- * Numerical RK4 forward trajectory predictor under full 5-body N-body gravity.
- * Tracks relative coordinates in the starting SOI body frame so closed orbits around
- * moving planets (Earth, Moon, Mars, Venus) render cleanly and provide accurate Warp-to-Point targets.
+ * Multi-segment RK4 N-body forward trajectory predictor.
+ * Automatically transitions SOI segments (e.g. Earth -> Sun -> Mars/Venus/Moon) so
+ * escape trajectories render cleanly past Earth across the solar system.
  */
 export function predictTrajectory(pos, vel, t0, options = {}) {
-  const maxSteps = options.maxSteps ?? 240;
+  const maxSteps = options.maxSteps ?? 360;
   const baseDt = options.dt ?? 2.0;
   const forceSunFrame = options.forceSunFrame ?? false;
 
   const startDom = forceSunFrame
     ? { ...getAllBodyStates(t0).Sun }
     : getDominantBodyState(pos.x, pos.y, pos.z, t0);
-  const refId = startDom.body.id;
+  let curRefId = startDom.body.id;
 
   const points = [];
+  const segments = [];
+  let curSeg = { refBodyId: curRefId, points: [] };
+  segments.push(curSeg);
+
   let x = pos.x;
   let y = pos.y;
   let z = pos.z;
@@ -124,15 +128,19 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
     vz - startDom.vz
   );
 
-  // If resting on surface with near-zero relative speed
   if (startR <= startDom.body.radius + 15 && startRelV < 5) {
+    const pt0 = { x, y, z, rx: startRelX, ry: startRelY, rz: startRelZ, vx, vy, vz, t };
+    points.push(pt0);
+    curSeg.points.push(pt0);
     return {
-      refBodyId: refId,
-      points: [{ x, y, z, rx: startRelX, ry: startRelY, rz: startRelZ, vx, vy, vz, t }],
+      refBodyId: curRefId,
+      points,
+      segments,
       apoapsis,
       periapsis,
       impact,
       encounter,
+      moonEncounter: null,
     };
   }
 
@@ -140,8 +148,12 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
   let prevDr = 0;
   let accumulatedAngle = 0;
   let prevAngle = Math.atan2(startRelY, startRelX);
+  let segStartR = startR;
+  let segStartRelX = startRelX;
+  let segStartRelY = startRelY;
+  let segStartRelZ = startRelZ;
 
-  points.push({
+  const pt0 = {
     x,
     y,
     z,
@@ -152,28 +164,25 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
     vy,
     vz,
     t,
-  });
+  };
+  points.push(pt0);
+  curSeg.points.push(pt0);
 
   for (let i = 0; i < maxSteps; i++) {
     const statesNow = getAllBodyStates(t);
-    const refNow = statesNow[refId];
-    const relNowX = x - refNow.x;
-    const relNowY = y - refNow.y;
-    const relNowZ = z - refNow.z;
-    const rRef = Math.hypot(relNowX, relNowY, relNowZ);
+    const refNow = statesNow[curRefId];
+    const rRef = Math.hypot(x - refNow.x, y - refNow.y, z - refNow.z);
 
-    // Adaptive dt scaled to local radius
+    // Dynamic step size: fine near planets, smooth solar step once outside planet SOI
     const dt =
       options.fixedDt ??
-      Math.max(
-        0.9,
-        Math.min(
-          refId === 'Sun' ? 160.0 : 28.0,
-          baseDt * (rRef / Math.max(10000, startDom.body.radius))
-        )
-      );
+      (curRefId === 'Sun'
+        ? Math.max(40.0, Math.min(480.0, 22.0 * (rRef / 1500000)))
+        : Math.max(
+            0.9,
+            Math.min(45.0, baseDt * (rRef / Math.max(10000, refNow.body.radius)))
+          ));
 
-    // RK4 step
     const k1a = getGravityAcceleration(x, y, z, t);
     const k1vx = vx;
     const k1vy = vy;
@@ -218,16 +227,68 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
     t += dt;
 
     const statesNext = getAllBodyStates(t);
-    const refNext = statesNext[refId];
+
+    // Check SOI transitions unless forceSunFrame
+    if (!forceSunFrame) {
+      const nextDom = getDominantBodyState(x, y, z, t);
+      if (nextDom.body.id !== curRefId) {
+        // Close current segment with boundary point in old frame
+        const oldRef = statesNext[curRefId];
+        curSeg.points.push({
+          x,
+          y,
+          z,
+          rx: x - oldRef.x,
+          ry: y - oldRef.y,
+          rz: z - oldRef.z,
+          vx,
+          vy,
+          vz,
+          t,
+        });
+
+        curRefId = nextDom.body.id;
+        const newRef = statesNext[curRefId];
+        segStartRelX = x - newRef.x;
+        segStartRelY = y - newRef.y;
+        segStartRelZ = z - newRef.z;
+        segStartR = Math.hypot(segStartRelX, segStartRelY, segStartRelZ);
+        prevR = segStartR;
+        prevDr = 0;
+        accumulatedAngle = 0;
+        prevAngle = Math.atan2(segStartRelY, segStartRelX);
+
+        curSeg = { refBodyId: curRefId, points: [] };
+        segments.push(curSeg);
+
+        if (curRefId !== 'Sun' && curRefId !== startDom.body.id && !encounter) {
+          encounter = {
+            x,
+            y,
+            z,
+            rx: segStartRelX,
+            ry: segStartRelY,
+            rz: segStartRelZ,
+            body: curRefId,
+            dist: segStartR,
+            t,
+          };
+        }
+      }
+    }
+
+    const refNext = statesNext[curRefId];
     const rx = x - refNext.x;
     const ry = y - refNext.y;
     const rz = z - refNext.z;
     const newR = Math.hypot(rx, ry, rz);
 
-    points.push({ x, y, z, rx, ry, rz, vx, vy, vz, t });
+    const pt = { x, y, z, rx, ry, rz, vx, vy, vz, t };
+    points.push(pt);
+    curSeg.points.push(pt);
 
     const dr = newR - prevR;
-    if (i > 1) {
+    if (curSeg.points.length > 2) {
       if (prevDr > 0 && dr <= 0 && !apoapsis) {
         apoapsis = {
           x,
@@ -236,6 +297,7 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
           rx,
           ry,
           rz,
+          refBodyId: curRefId,
           alt: newR - refNext.body.radius,
           t,
         };
@@ -247,6 +309,7 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
           rx,
           ry,
           rz,
+          refBodyId: curRefId,
           alt: newR - refNext.body.radius,
           t,
         };
@@ -255,7 +318,6 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
     prevDr = dr;
     prevR = newR;
 
-    // Check impact & SOI encounters across ALL celestial bodies
     for (const body of CELESTIAL_BODIES) {
       const bst = statesNext[body.id];
       const distB = Math.hypot(x - bst.x, y - bst.y, z - bst.z);
@@ -267,19 +329,25 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
           rx,
           ry,
           rz,
+          refBodyId: curRefId,
           body: body.name,
           t,
         };
         break;
       }
-      if (body.id !== refId && body.id !== 'Sun' && distB <= body.soiRadius && !encounter) {
+      if (
+        body.id !== curRefId &&
+        body.id !== 'Sun' &&
+        distB <= body.soiRadius &&
+        !encounter
+      ) {
         encounter = {
           x,
           y,
           z,
-          rx,
-          ry,
-          rz,
+          rx: x - bst.x,
+          ry: y - bst.y,
+          rz: z - bst.z,
           body: body.name,
           dist: distB,
           t,
@@ -297,16 +365,17 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
 
     if (
       accumulatedAngle >= Math.PI * 2.06 &&
-      Math.hypot(rx - startRelX, ry - startRelY, rz - startRelZ) <
-        Math.max(startR * 0.45, refNext.body.radius * 0.6)
+      Math.hypot(rx - segStartRelX, ry - segStartRelY, rz - segStartRelZ) <
+        Math.max(segStartR * 0.45, refNext.body.radius * 0.6)
     ) {
       break;
     }
   }
 
   return {
-    refBodyId: refId,
+    refBodyId: startDom.body.id,
     points,
+    segments,
     apoapsis,
     periapsis,
     impact,

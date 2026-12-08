@@ -53,6 +53,8 @@ export class HudController {
       teleOrbit: document.getElementById('tele-orbit'),
       engineBtn: document.getElementById('ctrl-engine-btn'),
       gearBtn: document.getElementById('ctrl-gear-btn'),
+      detachBtn: document.getElementById('ctrl-detach-btn'),
+      rocketCtxMenu: document.getElementById('rocket-context-menu'),
       throttleSlider: document.getElementById('ctrl-throttle'),
       throttleVal: document.getElementById('ctrl-throttle-val'),
       zoomInBtn: document.getElementById('cam-zoom-in'),
@@ -121,6 +123,19 @@ export class HudController {
       if (active) active.toggleGear();
     });
 
+    this.els.detachBtn.addEventListener('click', () => {
+      const active = this.entityManager.getActive();
+      if (active) {
+        this.entityManager.detachStage(active.id, 'auto', this.physics.simTime);
+      }
+    });
+
+    window.addEventListener('pointerdown', (e) => {
+      if (!this.els.rocketCtxMenu.contains(e.target)) {
+        this.els.rocketCtxMenu.classList.add('hidden');
+      }
+    });
+
     this.els.throttleSlider.addEventListener('input', (e) => {
       const active = this.entityManager.getActive();
       if (active) active.setThrottle(Number(e.target.value) / 100);
@@ -147,6 +162,45 @@ export class HudController {
     this.els.miniMapWrap.addEventListener('click', () => {
       this.onModeChange('map');
     });
+  }
+
+  openRocketContextMenu(clientX, clientY, hitInfo) {
+    const ent = hitInfo?.entity || this.entityManager.getActive();
+    if (!ent) return;
+    const actions = ent.getAvailableDetachActions();
+    const menu = this.els.rocketCtxMenu;
+    menu.innerHTML = '';
+
+    const head = document.createElement('div');
+    head.className = 'ctx-head';
+    head.textContent = hitInfo?.partId
+      ? `${ent.name} · ${hitInfo.partId.replace('_', ' ')}`
+      : ent.name;
+    menu.appendChild(head);
+
+    if (actions.length === 0) {
+      const none = document.createElement('div');
+      none.className = 'muted-note';
+      none.style.padding = '4px 8px';
+      none.textContent = 'No decoupler or docked module';
+      menu.appendChild(none);
+    } else {
+      for (const act of actions) {
+        const btn = document.createElement('button');
+        btn.className = 'ctx-item';
+        btn.textContent = act.label;
+        btn.addEventListener('click', () => {
+          this.entityManager.detachStage(ent.id, act.type, this.physics.simTime);
+          menu.classList.add('hidden');
+          this.renderEntityList();
+        });
+        menu.appendChild(btn);
+      }
+    }
+
+    menu.style.left = `${Math.min(window.innerWidth - 210, clientX + 8)}px`;
+    menu.style.top = `${Math.min(window.innerHeight - 140, clientY + 8)}px`;
+    menu.classList.remove('hidden');
   }
 
   showAchievementToast(def) {
@@ -341,6 +395,18 @@ export class HudController {
       this.els.gearBtn.textContent = ent.gearDeployed ? 'GEAR: DN' : 'GEAR: UP';
       this.els.gearBtn.classList.toggle('deployed', ent.gearDeployed);
       this.els.gearBtn.disabled = !ent.hasProbe;
+    }
+
+    // Detach button shown when rocket has decoupler, parallel boosters, or docked module
+    const detachActions = ent.getAvailableDetachActions();
+    this.els.detachBtn.classList.toggle('hidden', detachActions.length === 0);
+    if (detachActions.length > 0) {
+      this.els.detachBtn.textContent =
+        detachActions[0].type === 'undock'
+          ? 'UNDOCK'
+          : detachActions[0].type === 'detach_boosters'
+          ? 'DETACH BOOSTERS'
+          : 'DETACH STAGE';
     }
 
     const thrPct = Math.round(ent.throttle * 100);

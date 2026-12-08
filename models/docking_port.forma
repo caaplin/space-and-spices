@@ -1,0 +1,14 @@
+# Orbital Docking Port (height = 0.50m, base radius = 1.0m, capture ring r = 0.78m, z in [0, 0.50])
+base_collar = cyl(1.0, 0.18, segs=36) | align_z0(0.0) | mat("dock_alu", color=(0.76, 0.78, 0.82), metallic=0.85, roughness=0.26) | group("docking_port/base")
+
+capture_ring = pipe(0.84, 0.62, 0.22) | align_z0(0.18) | mat("dock_titanium", color=(0.40, 0.43, 0.48), metallic=0.88, roughness=0.28) | group("docking_port/ring")
+
+# Inner pressure hatch
+hatch = cyl(0.61, 0.12, segs=24) | align_z0(0.18) | mat("hatch_dark", color=(0.18, 0.20, 0.24), metallic=0.60, roughness=0.42) | group("docking_port/hatch")
+
+# 4 Androgynous alignment guide petals extending up to z=0.50
+_petal = box(0.08, 0.24, 0.12) | bevel("all", 0.015, segs=1) | align_z0(0.38) | mat("petal_gold", color=(0.94, 0.66, 0.18), metallic=0.80, roughness=0.25)
+inst(_petal, at=[(0.74, 0, 0), (-0.74, 0, 0), (0, 0.74, 0), (0, -0.74, 0)], rot=[(0,0,0), (0,0,180), (0,0,90), (0,0,-90)], group="docking_port/petals", name="guide_petal")
+
+# Glowing emerald alignment beacon on collar
+beacon = cyl(0.86, 0.04, segs=36) | align_z0(0.28) | mat("dock_beacon", color=(0.25, 0.95, 0.55), metallic=0.1, roughness=0.2, emissive=(0.2, 0.9, 0.5)) | group("docking_port/beacon")

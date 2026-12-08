@@ -84,6 +84,7 @@ export class PhysicsEngine {
 
     for (let s = 0; s < steps; s++) {
       for (const ent of entities) {
+        if (ent.dockCooldown > 0) ent.dockCooldown = Math.max(0, ent.dockCooldown - dt);
         this._stepEntity(ent, dt, this.simTime);
       }
       this.simTime += dt;
@@ -93,9 +94,47 @@ export class PhysicsEngine {
       ent.updateTelemetry(this.simTime);
     }
 
+    this._checkOrbitalDocking();
+
     if (this.warpTarget && this.simTime >= this.warpTarget.targetTime - 0.5) {
       this.warpTarget = null;
       this.timeWarp = 1;
+    }
+  }
+
+  _checkOrbitalDocking() {
+    const all = this.entityManager.getAll();
+    if (all.length < 2) return;
+    const active = this.entityManager.getActive();
+    if (!active || active.landed || active.crashed || !active.hasDockingPort || active.dockCooldown > 0) {
+      return;
+    }
+    for (const other of all) {
+      if (
+        other.id === active.id ||
+        other.landed ||
+        other.crashed ||
+        !other.hasDockingPort ||
+        other.dockCooldown > 0
+      ) {
+        continue;
+      }
+      const dist = Math.hypot(
+        active.pos.x - other.pos.x,
+        active.pos.y - other.pos.y,
+        active.pos.z - other.pos.z
+      );
+      if (dist <= 14.0) {
+        const relV = Math.hypot(
+          active.vel.x - other.vel.x,
+          active.vel.y - other.vel.y,
+          active.vel.z - other.vel.z
+        );
+        if (relV <= 8.0) {
+          this.entityManager.dockEntities(active, other, this.simTime);
+          break;
+        }
+      }
     }
   }
 
@@ -274,19 +313,68 @@ export class PhysicsEngine {
       }
     }
 
-    // 5. Integration
+    // 5. 4th-Order Runge-Kutta (RK4) Integration for accurate orbital & planetary gravity physics
     const nonGravX = thrustAccX + dragAccX;
     const nonGravY = thrustAccY + dragAccY;
     const nonGravZ = thrustAccZ + dragAccZ;
     ent.currentGForce = Math.hypot(nonGravX, nonGravY, nonGravZ) / 9.81;
 
-    ent.vel.x += (grav.ax + nonGravX) * dt;
-    ent.vel.y += (grav.ay + nonGravY) * dt;
-    ent.vel.z += (grav.az + nonGravZ) * dt;
+    const x0 = ent.pos.x;
+    const y0 = ent.pos.y;
+    const z0 = ent.pos.z;
+    const vx0 = ent.vel.x;
+    const vy0 = ent.vel.y;
+    const vz0 = ent.vel.z;
 
-    ent.pos.x += ent.vel.x * dt;
-    ent.pos.y += ent.vel.y * dt;
-    ent.pos.z += ent.vel.z * dt;
+    const k1ax = grav.ax + nonGravX;
+    const k1ay = grav.ay + nonGravY;
+    const k1az = grav.az + nonGravZ;
+
+    const g2 = getGravityAcceleration(
+      x0 + 0.5 * dt * vx0,
+      y0 + 0.5 * dt * vy0,
+      z0 + 0.5 * dt * vz0,
+      t + 0.5 * dt
+    );
+    const k2vx = vx0 + 0.5 * dt * k1ax;
+    const k2vy = vy0 + 0.5 * dt * k1ay;
+    const k2vz = vz0 + 0.5 * dt * k1az;
+    const k2ax = g2.ax + nonGravX;
+    const k2ay = g2.ay + nonGravY;
+    const k2az = g2.az + nonGravZ;
+
+    const g3 = getGravityAcceleration(
+      x0 + 0.5 * dt * k2vx,
+      y0 + 0.5 * dt * k2vy,
+      z0 + 0.5 * dt * k2vz,
+      t + 0.5 * dt
+    );
+    const k3vx = vx0 + 0.5 * dt * k2ax;
+    const k3vy = vy0 + 0.5 * dt * k2ay;
+    const k3vz = vz0 + 0.5 * dt * k2az;
+    const k3ax = g3.ax + nonGravX;
+    const k3ay = g3.ay + nonGravY;
+    const k3az = g3.az + nonGravZ;
+
+    const g4 = getGravityAcceleration(
+      x0 + dt * k3vx,
+      y0 + dt * k3vy,
+      z0 + dt * k3vz,
+      t + dt
+    );
+    const k4vx = vx0 + dt * k3ax;
+    const k4vy = vy0 + dt * k3ay;
+    const k4vz = vz0 + dt * k3az;
+    const k4ax = g4.ax + nonGravX;
+    const k4ay = g4.ay + nonGravY;
+    const k4az = g4.az + nonGravZ;
+
+    ent.pos.x = x0 + (dt / 6) * (vx0 + 2 * k2vx + 2 * k3vx + k4vx);
+    ent.pos.y = y0 + (dt / 6) * (vy0 + 2 * k2vy + 2 * k3vy + k4vy);
+    ent.pos.z = z0 + (dt / 6) * (vz0 + 2 * k2vz + 2 * k3vz + k4vz);
+    ent.vel.x = vx0 + (dt / 6) * (k1ax + 2 * k2ax + 2 * k3ax + k4ax);
+    ent.vel.y = vy0 + (dt / 6) * (k1ay + 2 * k2ay + 2 * k3ay + k4ay);
+    ent.vel.z = vz0 + (dt / 6) * (k1az + 2 * k2az + 2 * k3az + k4az);
 
     // 6. Universal Surface Collision & Landing Achievements
     for (const body of CELESTIAL_BODIES) {

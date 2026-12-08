@@ -358,36 +358,52 @@ export class OrbitalMapRenderer {
       let traj = this._cachedTrajectories.get(ent.id);
       if (!traj) {
         traj = predictTrajectory(ent.pos, ent.vel, simTime, {
-          maxSteps: isActive ? 240 : 90,
+          maxSteps: isActive ? 360 : 90,
           dt: 2.2,
         });
         this._cachedTrajectories.set(ent.id, traj);
       }
 
       const refStNow = states[traj.refBodyId] || states.Sun;
+      const segs = traj.segments && traj.segments.length > 0
+        ? traj.segments
+        : [{ refBodyId: traj.refBodyId, points: traj.points }];
 
-      if (traj.points.length > 1) {
+      for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+        const seg = segs[sIdx];
+        if (seg.points.length < 2) continue;
+        const segRefNow = states[seg.refBodyId] || states.Sun;
         ctx.strokeStyle = isActive
-          ? ent.hasProbe
-            ? '#f97316'
-            : '#f43f5e'
-          : 'rgba(210, 165, 130, 0.30)';
+          ? sIdx === 0
+            ? ent.hasProbe
+              ? '#f97316'
+              : '#f43f5e'
+            : '#38bdf8' // clear sky-blue/amber contrast for post-SOI escape / encounter segments
+          : 'rgba(210, 165, 130, 0.28)';
         ctx.lineWidth = isActive ? 2 : 1;
         ctx.beginPath();
-        for (let i = 0; i < traj.points.length; i++) {
-          const pt = traj.points[i];
-          const wx = refStNow.x + pt.rx;
-          const wy = refStNow.y + pt.ry;
+        for (let i = 0; i < seg.points.length; i++) {
+          const pt = seg.points[i];
+          const wx = segRefNow.x + pt.rx;
+          const wy = segRefNow.y + pt.ry;
           const px = toScreenX(wx);
           const py = toScreenY(wy);
           if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
 
-          if (isActive && !this.isMini && i > 1) {
-            considerSnap(px, py, pt.t, 'TRAJECTORY', wx, wy, refStNow.z + pt.rz, 13);
+          if (isActive && !this.isMini && (sIdx > 0 || i > 1)) {
+            considerSnap(px, py, pt.t, seg.refBodyId === 'Sun' ? 'SOLAR PATH' : 'TRAJECTORY', wx, wy, segRefNow.z + pt.rz, 13);
           }
         }
         ctx.stroke();
+
+        // Mark SOI transition point between segments
+        if (sIdx > 0 && isActive && !this.isMini) {
+          const firstPt = seg.points[0];
+          const sx = toScreenX(segRefNow.x + firstPt.rx);
+          const sy = toScreenY(segRefNow.y + firstPt.ry);
+          this._drawNodeMarker(ctx, sx, sy, 'S', `${seg.refBodyId} SOI`, '#38bdf8');
+        }
       }
 
       // Navigation Dotted Trajectory + Burn Point
@@ -475,24 +491,27 @@ export class OrbitalMapRenderer {
       // Ap / Pe / Impact markers
       if (isActive && !this.isMini) {
         if (traj.apoapsis) {
-          const ax = refStNow.x + traj.apoapsis.rx;
-          const ay = refStNow.y + traj.apoapsis.ry;
+          const apRef = states[traj.apoapsis.refBodyId || traj.refBodyId] || refStNow;
+          const ax = apRef.x + traj.apoapsis.rx;
+          const ay = apRef.y + traj.apoapsis.ry;
           const px = toScreenX(ax);
           const py = toScreenY(ay);
           this._drawNodeMarker(ctx, px, py, 'Ap', formatAlt(traj.apoapsis.alt), '#fdba74');
           considerSnap(px, py, traj.apoapsis.t, 'APOAPSIS', ax, ay, 0, 16);
         }
         if (traj.periapsis) {
-          const ppx = refStNow.x + traj.periapsis.rx;
-          const ppy = refStNow.y + traj.periapsis.ry;
+          const peRef = states[traj.periapsis.refBodyId || traj.refBodyId] || refStNow;
+          const ppx = peRef.x + traj.periapsis.rx;
+          const ppy = peRef.y + traj.periapsis.ry;
           const px = toScreenX(ppx);
           const py = toScreenY(ppy);
           this._drawNodeMarker(ctx, px, py, 'Pe', formatAlt(traj.periapsis.alt), '#fbbf24');
           considerSnap(px, py, traj.periapsis.t, 'PERIAPSIS', ppx, ppy, 0, 16);
         }
         if (traj.impact) {
-          const px = toScreenX(refStNow.x + traj.impact.rx);
-          const py = toScreenY(refStNow.y + traj.impact.ry);
+          const imRef = states[traj.impact.refBodyId || traj.refBodyId] || refStNow;
+          const px = toScreenX(imRef.x + traj.impact.rx);
+          const py = toScreenY(imRef.y + traj.impact.ry);
           this._drawNodeMarker(ctx, px, py, '✕', `${traj.impact.body} Impact`, '#f87171');
         }
       }

@@ -126,6 +126,7 @@
 
           <button id="ctrl-engine-btn" class="btn btn-engine" title="Engine Ignition (Space)">IGNITE</button>
           <button id="ctrl-gear-btn" class="btn btn-gear hidden" title="Toggle Landing Gear (G)">GEAR</button>
+          <button id="ctrl-detach-btn" class="btn btn-gear hidden" title="Right-click rocket or click to Detach Stage">DETACH</button>
 
           <div class="wasd-mini" title="W/S Pitch · A/D Yaw · Q/E Roll">
             <span id="key-w" class="kdot">W</span>
@@ -135,6 +136,9 @@
           </div>
         </div>
       </div>
+
+      <!-- Right-Click Rocket Context Menu (Stage Detach / Boosters / Undock) -->
+      <div id="rocket-context-menu" class="panel rocket-ctx-menu hidden"></div>
     </section>
 
     <!-- FULLSCREEN ORBITAL MAP VIEW -->

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EARTH, MARS, MOON, SUN, VENUS } from '../src/config/constants.js';
-import { createPresetBlueprints } from '../src/blueprint/Blueprint.js';
+import { Blueprint, createPresetBlueprints } from '../src/blueprint/Blueprint.js';
 import { EntityManager } from '../src/entities/EntityManager.js';
 import { PhysicsEngine } from '../src/physics/PhysicsEngine.js';
 import { computeOrbitalElements, predictTrajectory } from '../src/physics/OrbitMath.js';
@@ -271,6 +271,107 @@ test('Class-based reentry burn triggers on Earth/Mars/Venus atmospheres, NOT on 
   assert.equal(proxMoon.hasReentryBurn, false);
   assert.equal(proxMoon.reentryIntensity, 0);
   assert.ok(proxMoon.localUp.y < -0.99);
+});
+
+test('Grid Blueprint connectivity excludes disconnected parts and supports parallel boosters', () => {
+  const presets = createPresetBlueprints();
+  const heavy = presets[1].clone(); // Atlas Parallel Heavy
+  const aHeavy = heavy.analyze();
+  assert.equal(aHeavy.hasParallelBoosters, true);
+  assert.equal(aHeavy.disconnectedCount, 0);
+  assert.equal(aHeavy.launchReady, true);
+  assert.ok(aHeavy.fuelCapacity === 2500, `Expected 2500u fuel with parallel boosters, got ${aHeavy.fuelCapacity}`);
+
+  // Add a floating disconnected fuel tank at x=8m
+  heavy.addPartAt('fuel_tank_large', 8.0, 2.0);
+  const aDisc = heavy.analyze();
+  assert.equal(aDisc.disconnectedCount, 1);
+  assert.equal(aDisc.launchReady, false);
+  assert.equal(aDisc.fuelCapacity, 2500, 'Disconnected tank should not add fuel');
+});
+
+test('Stage detachment & parallel booster separation spawn independent RocketEntities', () => {
+  const presets = createPresetBlueprints();
+  const em = new EntityManager();
+  const heavy = em.spawnRocket(presets[1], 0, 'Atlas');
+  heavy.landed = false;
+
+  // Detach parallel boosters first
+  const boosters = em.detachStage(heavy.id, 'detach_boosters', 10);
+  assert.equal(boosters.length, 2, 'Should spawn Left & Right booster entities');
+  assert.equal(heavy.hasParallelBoosters, false);
+  assert.equal(heavy.hasDecoupler, true);
+
+  // Detach Stage 1 at decoupler
+  const stage1 = em.detachStage(heavy.id, 'detach_stage', 20);
+  assert.equal(stage1.length, 1, 'Should spawn Stage 1 entity');
+  assert.equal(heavy.hasDecoupler, false);
+  assert.equal(heavy.hasEngine, true, '2nd stage retains engine_vac');
+  assert.equal(heavy.hasProbe, true, '2nd stage retains probe_core');
+  assert.equal(em.count, 4);
+});
+
+test('Orbital Docking merges two spacecraft with docking_ports and Undock separates them', () => {
+  const presets = createPresetBlueprints();
+  const em = new EntityManager();
+  const physics = new PhysicsEngine(em);
+
+  const earth = getEarthState(0);
+  const rOrb = EARTH.radius + 16000;
+  const vCirc = Math.sqrt(EARTH.mu / rOrb);
+
+  const shipA = em.spawnRocket(presets[2], 0, 'Station'); // Docking Ferry
+  const shipB = em.spawnRocket(presets[2], 0, 'Visitor');
+  shipA.landed = false;
+  shipB.landed = false;
+  shipA.pos = { x: earth.x, y: earth.y + rOrb, z: 0 };
+  shipA.vel = { x: earth.vx + vCirc, y: earth.vy, z: 0 };
+  shipB.pos = { x: earth.x + 6, y: earth.y + rOrb, z: 0 };
+  shipB.vel = { x: earth.vx + vCirc - 1.5, y: earth.vy, z: 0 };
+  em.setActive(shipA.id);
+
+  const initFuelA = shipA.fuelSystem.fuelRemaining;
+  physics.step(0.05); // triggers automatic orbital docking capture
+
+  assert.equal(em.count, 1, 'Docked ships merge into 1 entity');
+  assert.equal(em.achievements.has('orbital_docking'), true);
+  assert.ok(shipA.fuelSystem.fuelRemaining > initFuelA, 'Combined fuel after docking');
+  assert.equal(shipA.dockedModules.length, 1);
+
+  const undocked = em.detachStage(shipA.id, 'undock', physics.simTime);
+  assert.equal(undocked.length, 1);
+  assert.equal(em.count, 2, 'Undocking restores 2 independent vessels');
+});
+
+test('Multi-segment escape trajectory renders past Earth into Sun SOI & planets deflect probes', () => {
+  const earth = getEarthState(0);
+  const rOrb = EARTH.radius + 15000;
+  const vEsc = Math.sqrt((2 * EARTH.mu) / rOrb) + 180; // hyperbolic Earth escape
+  const pos = { x: earth.x, y: earth.y + rOrb, z: 0 };
+  const vel = { x: earth.vx + vEsc, y: earth.vy, z: 0 };
+
+  const traj = predictTrajectory(pos, vel, 0, { maxSteps: 320, dt: 2.2 });
+  assert.ok(traj.segments.length >= 2, `Expected multi-SOI segments, got ${traj.segments.length}`);
+  assert.equal(traj.segments[0].refBodyId, 'Earth');
+  assert.equal(traj.segments[1].refBodyId, 'Sun');
+  const lastSeg = traj.segments[traj.segments.length - 1];
+  const lastPt = lastSeg.points[lastSeg.points.length - 1];
+  const distFromEarth = Math.hypot(lastPt.x - earth.x, lastPt.y - earth.y);
+  assert.ok(distFromEarth > EARTH.soiRadius * 1.5, `Escape trajectory should extend well past Earth SOI (${distFromEarth})`);
+
+  // Verify Mars gravitational deflection on a passing probe
+  const presets = createPresetBlueprints();
+  const em = new EntityManager();
+  const physics = new PhysicsEngine(em);
+  const probe = em.spawnRocket(presets[2], 0, 'Flyby');
+  const mars = getBodyState('Mars', 0);
+  probe.landed = false;
+  probe.pos = { x: mars.x - 45000, y: mars.y + 45000, z: 0 };
+  probe.vel = { x: mars.vx + 220, y: mars.vy, z: 0 };
+  const initVyRel = probe.vel.y - mars.vy;
+  for (let i = 0; i < 60; i++) physics.step(0.05);
+  const finalVyRel = probe.vel.y - getBodyState('Mars', physics.simTime).vy;
+  assert.ok(finalVyRel < initVyRel - 1.0, `Mars gravity should pull probe downward (-Y): ${initVyRel} -> ${finalVyRel}`);
 });
 
 console.log(`\nALL ${passed} SIMULATION TESTS PASSED!`);

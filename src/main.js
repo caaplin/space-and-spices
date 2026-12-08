@@ -30,7 +30,12 @@ class SpaceFlightApp {
     this.sceneRenderer = new SceneRenderer(
       document.getElementById('three-host'),
       this.assetLoader,
-      this.entityManager
+      this.entityManager,
+      {
+        onRocketRightClick: (cx, cy, hitInfo) => {
+          this.hud?.openRocketContextMenu(cx, cy, hitInfo);
+        },
+      }
     );
 
     this.fullMap = new OrbitalMapRenderer(

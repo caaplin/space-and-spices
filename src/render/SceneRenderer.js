@@ -5,10 +5,13 @@ import { CelestialBodiesRenderer } from '../world/CelestialBodies.js';
 import { RocketMeshBuilder } from './RocketMeshBuilder.js';
 
 export class SceneRenderer {
-  constructor(container, assetLoader, entityManager) {
+  constructor(container, assetLoader, entityManager, { onRocketRightClick = null } = {}) {
     this.container = container;
     this.assetLoader = assetLoader;
     this.entityManager = entityManager;
+    this.onRocketRightClick = onRocketRightClick;
+    this._raycaster = new THREE.Raycaster();
+    this._ndc = new THREE.Vector2();
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(
@@ -87,18 +90,31 @@ export class SceneRenderer {
   _bindCameraInput() {
     const dom = this.renderer.domElement;
     let dragging = false;
+    let downBtn = -1;
+    let downX = 0;
+    let downY = 0;
     let lastX = 0;
     let lastY = 0;
 
     dom.addEventListener('pointerdown', (e) => {
       if (e.button === 0 || e.button === 2) {
         dragging = true;
+        downBtn = e.button;
+        downX = e.clientX;
+        downY = e.clientY;
         lastX = e.clientX;
         lastY = e.clientY;
       }
     });
-    window.addEventListener('pointerup', () => {
+    window.addEventListener('pointerup', (e) => {
+      if (dragging && downBtn === 2 && e.target === dom) {
+        const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
+        if (moved < 5) {
+          this._handleRightClick(e);
+        }
+      }
       dragging = false;
+      downBtn = -1;
     });
     window.addEventListener('pointermove', (e) => {
       if (!dragging) return;
@@ -123,6 +139,32 @@ export class SceneRenderer {
       },
       { passive: false }
     );
+  }
+
+  _handleRightClick(e) {
+    if (!this.onRocketRightClick) return;
+    const active = this.entityManager.getActive();
+    if (!active) return;
+    const vis = this.rocketVisuals.get(active.id);
+    if (!vis) return;
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this._ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this._ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    this._raycaster.setFromCamera(this._ndc, this.camera);
+
+    const hits = this._raycaster.intersectObject(vis.root, true);
+    if (hits.length > 0) {
+      const hitObj = hits[0].object;
+      this.onRocketRightClick(e.clientX, e.clientY, {
+        entity: active,
+        partUid: hitObj.userData?.partUid || null,
+        partId: hitObj.userData?.partId || null,
+        gx: hitObj.userData?.gx || 0,
+        yBottom: hitObj.userData?.yBottom || 0,
+        dockGroupId: hitObj.userData?.dockGroupId || null,
+      });
+    }
   }
 
   zoomBy(factor) {
@@ -192,10 +234,17 @@ export class SceneRenderer {
     for (const ent of this.entityManager.getAll()) {
       activeEntities.add(ent.id);
       let vis = this.rocketVisuals.get(ent.id);
+      if (vis && ent.visualDirty) {
+        this.scene.remove(vis.root);
+        this.rocketVisuals.delete(ent.id);
+        vis = null;
+        ent.visualDirty = false;
+      }
       if (!vis) {
         vis = this.rocketBuilder.buildRocketGroup(ent.analysis);
         this.scene.add(vis.root);
         this.rocketVisuals.set(ent.id, vis);
+        ent.visualDirty = false;
       }
 
       vis.root.position.set(

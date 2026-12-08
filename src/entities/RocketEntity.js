@@ -25,8 +25,15 @@ export class RocketEntity {
     this.hasProbe = this.analysis.hasProbe;
     this.hasEngine = this.analysis.hasEngine;
     this.hasLandingGear = this.analysis.hasLandingGear;
+    this.hasDecoupler = this.analysis.hasDecoupler;
+    this.hasDockingPort = this.analysis.hasDockingPort;
+    this.hasParallelBoosters = this.analysis.hasParallelBoosters;
     this.safeLandingSpeed = this.analysis.safeLandingSpeed || 14.0;
     this.gearDeployed = true;
+
+    this.dockedModules = []; // { dockGroupId, name, items }
+    this.dockCooldown = 0; // seconds before allowing re-docking after undock
+    this.visualDirty = false;
 
     this.pos = { ...spawnPosition };
     this.vel = { ...spawnVelocity };
@@ -56,6 +63,37 @@ export class RocketEntity {
     this.proximity = detectPlanetaryProximity(this.pos, this.vel, launchTime);
     this.altitudeEarth = 0;
     this.altitudeMoon = MOON.orbitRadius;
+  }
+
+  rebuildFromBlueprint(nextBlueprint) {
+    this.blueprint = nextBlueprint.clone();
+    this.analysis = this.blueprint.analyze();
+    this.fuelSystem = new FuelSystem(this.analysis, this.fuelSystem.drainMode);
+    this.hasProbe = this.analysis.hasProbe;
+    this.hasEngine = this.analysis.hasEngine;
+    this.hasLandingGear = this.analysis.hasLandingGear;
+    this.hasDecoupler = this.analysis.hasDecoupler;
+    this.hasDockingPort = this.analysis.hasDockingPort;
+    this.hasParallelBoosters = this.analysis.hasParallelBoosters;
+    this.safeLandingSpeed = this.analysis.safeLandingSpeed || 14.0;
+    if (!this.hasProbe || !this.hasEngine) {
+      this.engineOn = false;
+    }
+    this.visualDirty = true;
+  }
+
+  getAvailableDetachActions() {
+    const actions = [];
+    if (this.dockedModules.length > 0) {
+      actions.push({ type: 'undock', label: 'Undock Module' });
+    }
+    if (this.hasParallelBoosters) {
+      actions.push({ type: 'detach_boosters', label: 'Detach Parallel Boosters' });
+    }
+    if (this.hasDecoupler) {
+      actions.push({ type: 'detach_stage', label: 'Detach Lower Stage' });
+    }
+    return actions;
   }
 
   get wetMass() {

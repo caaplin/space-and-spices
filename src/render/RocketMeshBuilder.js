@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 
 /**
- * Builds Three.js scene hierarchies for RocketEntity instances using Forma GLB parts,
- * animated engine exhaust plumes, deployable landing gear pivots, CoM marker, and
- * class-tinted atmospheric reentry plasma sheath.
+ * Builds Three.js scene hierarchies for RocketEntity instances using Forma GLB parts
+ * at their exact (gx, yBottom) grid coordinates (supporting parallel boosters,
+ * interstage decouplers, and docked modules), plus animated plumes, landing gear,
+ * and class-tinted atmospheric reentry plasma.
  */
 export class RocketMeshBuilder {
   constructor(assetLoader) {
@@ -15,18 +16,23 @@ export class RocketMeshBuilder {
     const engines = [];
     const gearPivots = [];
 
-    for (const p of analysis.placements) {
+    const parts = analysis.connectedParts || analysis.placements;
+
+    for (const p of parts) {
+      const gx = p.gx || 0;
+
       if (p.radial) {
         const count = p.def.radialCount || 4;
         for (let i = 0; i < count; i++) {
           const angle = (i / count) * Math.PI * 2;
           const radialRoot = new THREE.Group();
-          radialRoot.position.set(0, p.yBottom, 0);
+          radialRoot.position.set(gx, p.yBottom, 0);
           radialRoot.rotation.y = angle;
 
           const hingePivot = new THREE.Group();
           hingePivot.position.set(0.96, 0, 0);
           const partMesh = this.assetLoader.instantiate(p.def.glbPath);
+          this._tagMesh(partMesh, p);
           hingePivot.add(partMesh);
           radialRoot.add(hingePivot);
           root.add(radialRoot);
@@ -39,12 +45,13 @@ export class RocketMeshBuilder {
       }
 
       const partMesh = this.assetLoader.instantiate(p.def.glbPath);
-      partMesh.position.set(0, p.yBottom, 0);
+      partMesh.position.set(gx, p.yBottom, 0);
+      this._tagMesh(partMesh, p);
       root.add(partMesh);
 
-      if (p.def.category === 'engine') {
+      if (p.def.category === 'engine' && p.engineActive !== false) {
         const plume = this._createPlumeMesh(p.def.id === 'engine_vac');
-        plume.position.set(0, p.yBottom + 0.05, 0);
+        plume.position.set(gx, p.yBottom + 0.05, 0);
         plume.visible = false;
         root.add(plume);
         engines.push({ plume, isVac: p.def.id === 'engine_vac' });
@@ -64,7 +71,13 @@ export class RocketMeshBuilder {
     root.add(comMarker);
 
     const plasmaH = Math.max(4, analysis.totalHeight * 0.75);
-    const plasmaGeom = new THREE.ConeGeometry(1.55, plasmaH, 24, 1, true);
+    const plasmaGeom = new THREE.ConeGeometry(
+      analysis.hasParallelBoosters ? 2.8 : 1.55,
+      plasmaH,
+      24,
+      1,
+      true
+    );
     plasmaGeom.translate(0, analysis.totalHeight - plasmaH * 0.35, 0);
     const plasmaMat = new THREE.MeshBasicMaterial({
       color: 0xff7b29,
@@ -87,6 +100,18 @@ export class RocketMeshBuilder {
     };
   }
 
+  _tagMesh(obj, p) {
+    obj.traverse((child) => {
+      if (child.isMesh) {
+        child.userData.partUid = p.uid;
+        child.userData.partId = p.partId;
+        child.userData.gx = p.gx || 0;
+        child.userData.yBottom = p.yBottom;
+        child.userData.dockGroupId = p.dockGroupId || null;
+      }
+    });
+  }
+
   _createPlumeMesh(isVac) {
     const group = new THREE.Group();
 
@@ -103,8 +128,7 @@ export class RocketMeshBuilder {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const outerMesh = new THREE.Mesh(g1, outerMat);
-    group.add(outerMesh);
+    group.add(new THREE.Mesh(g1, outerMat));
 
     const hInner = isVac ? 3.8 : 4.6;
     const g2 = new THREE.ConeGeometry(isVac ? 0.42 : 0.36, hInner, 16, 1, true);
@@ -118,8 +142,7 @@ export class RocketMeshBuilder {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const innerMesh = new THREE.Mesh(g2, innerMat);
-    group.add(innerMesh);
+    group.add(new THREE.Mesh(g2, innerMat));
 
     return group;
   }
@@ -128,7 +151,6 @@ export class RocketMeshBuilder {
     visual.comMarker.visible = showCom;
     visual.comMarker.position.y = entity.comY;
 
-    // Smoothly animate landing gear deploy/retract around local Z hinge
     const targetGearRot = entity.gearDeployed ? 0.0 : 1.35;
     for (const gp of visual.gearPivots) {
       gp.rotation.z += (targetGearRot - gp.rotation.z) * 0.18;
