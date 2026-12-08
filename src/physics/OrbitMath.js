@@ -113,7 +113,7 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
 
   // If on or very near surface with near-zero velocity, return minimal point
   if (prevRE <= EARTH.radius + 15 && Math.hypot(vx, vy, vz) < 5) {
-    return { points: [{ x, y, z, t }], apoapsis, periapsis, impact, moonEncounter };
+    return { points: [{ x, y, z, vx, vy, vz, t }], apoapsis, periapsis, impact, moonEncounter };
   }
 
   const startX = x;
@@ -122,7 +122,7 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
   let accumulatedAngle = 0;
   let prevAngle = Math.atan2(y, x);
 
-  points.push({ x, y, z, t });
+  points.push({ x, y, z, vx, vy, vz, t });
 
   for (let i = 0; i < maxSteps; i++) {
     const rE = Math.hypot(x, y, z);
@@ -170,7 +170,7 @@ export function predictTrajectory(pos, vel, t0, options = {}) {
     vz += (dt / 6) * (k1a.az + 2 * k2a.az + 2 * k3a.az + k4a.az);
     t += dt;
 
-    points.push({ x, y, z, t });
+    points.push({ x, y, z, vx, vy, vz, t });
 
     const newRE = Math.hypot(x, y, z);
     const dr = newRE - prevRE;

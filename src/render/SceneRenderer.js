@@ -28,12 +28,12 @@ export class SceneRenderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.12;
     container.appendChild(this.renderer.domElement);
 
-    // Lighting
-    this.sunLight = new THREE.DirectionalLight(0xfff8ed, 2.6);
-    this.sunLight.position.set(120, 140, 180);
+    // Golden-hour sunset lighting
+    this.sunLight = new THREE.DirectionalLight(0xffb56b, 2.75);
+    this.sunLight.position.set(160, 55, 130);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 5;
@@ -45,25 +45,38 @@ export class SceneRenderer {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.hemiLight = new THREE.HemisphereLight(0x9ecaff, 0x222836, 0.72);
+    this.hemiLight = new THREE.HemisphereLight(0xff9966, 0x261224, 0.78);
     this.scene.add(this.hemiLight);
 
     this.celestial = new CelestialBodiesRenderer(this.scene, assetLoader);
     this.rocketBuilder = new RocketMeshBuilder(assetLoader);
-    this.rocketVisuals = new Map(); // entityId -> { root, engines, comMarker }
+    this.rocketVisuals = new Map();
 
     // Camera spherical orbit state around active rocket's CoM
     this.camDistance = 24;
     this.minDistance = 5;
     this.maxDistance = 680000;
-    this.camAzimuth = 0.15; // slight angle around +Z
-    this.camElevation = 0.22; // radians above horizon
+    this.camAzimuth = 0.16;
+    this.camElevation = 0.22;
     this.showComGizmo = false;
 
+    // Universal horizon-lock camera frame quaternion (spins ground horizontal on reentry for ALL planets)
+    this._cameraFrameQuat = new THREE.Quaternion();
+    this._targetFrameQuat = new THREE.Quaternion();
+    this._basisMat = new THREE.Matrix4();
+    this._vecRight = new THREE.Vector3();
+    this._vecUp = new THREE.Vector3();
+    this._vecBack = new THREE.Vector3();
+    this._vecRef = new THREE.Vector3();
+    this._camLocal = new THREE.Vector3();
+    this._camUpVec = new THREE.Vector3();
+    this._lastRealSec = null;
+    this._lastActiveId = null;
+
     this.floatingOrigin = { x: 0, y: EARTH.radius, z: 0 };
-    this._skyColorDay = new THREE.Color(0x4c96e6);
-    this._skyColorMid = new THREE.Color(0x132b5e);
-    this._skyColorSpace = new THREE.Color(0x03060d);
+    this._skyColorDay = new THREE.Color(0x9e3f28);
+    this._skyColorMid = new THREE.Color(0x2c1224);
+    this._skyColorSpace = new THREE.Color(0x07040a);
     this._bgColor = new THREE.Color();
 
     this._bindCameraInput();
@@ -121,7 +134,7 @@ export class SceneRenderer {
 
   resetCamera() {
     this.camDistance = 24;
-    this.camAzimuth = 0.15;
+    this.camAzimuth = 0.16;
     this.camElevation = 0.22;
   }
 
@@ -131,6 +144,46 @@ export class SceneRenderer {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+  }
+
+  _updateCameraFrame(active, realTimeSec) {
+    const dt =
+      this._lastRealSec === null
+        ? 0
+        : Math.min(0.1, Math.max(0.001, realTimeSec - this._lastRealSec));
+    this._lastRealSec = realTimeSec;
+
+    const prox = active?.proximity;
+    // Engage horizon-lock surface frame whenever inside any planet's reentry/landing zone
+    // (disengage smoothly when zoomed way out past 150 km so solar-system view stays upright)
+    const engageSurfaceFrame =
+      Boolean(prox && prox.surfaceMode && this.camDistance < 90000);
+
+    if (engageSurfaceFrame) {
+      this._vecUp.set(prox.localUp.x, prox.localUp.y, prox.localUp.z).normalize();
+      if (Math.abs(this._vecUp.z) < 0.94) {
+        this._vecRef.set(0, 0, 1);
+      } else {
+        this._vecRef.set(1, 0, 0);
+      }
+      this._vecRight.crossVectors(this._vecUp, this._vecRef).normalize();
+      this._vecBack.crossVectors(this._vecRight, this._vecUp).normalize();
+      this._basisMat.makeBasis(this._vecRight, this._vecUp, this._vecBack);
+      this._targetFrameQuat.setFromRotationMatrix(this._basisMat);
+    } else {
+      this._targetFrameQuat.identity();
+    }
+
+    const activeChanged = (active?.id || null) !== this._lastActiveId;
+    this._lastActiveId = active?.id || null;
+
+    if (dt === 0 || activeChanged) {
+      this._cameraFrameQuat.copy(this._targetFrameQuat);
+    } else {
+      // Snappy slerp (~0.45s spin) so reentry immediately aligns ground horizontal
+      const alpha = 1 - Math.exp(-5.8 * dt);
+      this._cameraFrameQuat.slerp(this._targetFrameQuat, alpha);
+    }
   }
 
   _syncRocketVisuals(timeSec) {
@@ -174,9 +227,7 @@ export class SceneRenderer {
     let targetZ = 0;
 
     if (active) {
-      // Focus camera on rocket's midpoint / CoM
       const comOffset = active.comY || active.totalHeight * 0.5;
-      // Rotate local (0, comOffset, 0) by entity quat
       const q = active.quat;
       const upX = 2 * (q.x * q.y - q.w * q.z);
       const upY = 1 - 2 * (q.x * q.x + q.z * q.z);
@@ -186,21 +237,26 @@ export class SceneRenderer {
       targetZ = active.pos.z + upZ * comOffset;
     }
 
-    // Floating origin locked to camera target
     this.floatingOrigin.x = targetX;
     this.floatingOrigin.y = targetY;
     this.floatingOrigin.z = targetZ;
 
-    // Camera offset from target (which is at (0,0,0) in render space!)
-    const cosEl = Math.cos(this.camElevation);
-    const camLocalX = this.camDistance * cosEl * Math.sin(this.camAzimuth);
-    const camLocalY = this.camDistance * Math.sin(this.camElevation);
-    const camLocalZ = this.camDistance * cosEl * Math.cos(this.camAzimuth);
+    this._updateCameraFrame(active, realTimeSec);
 
-    this.camera.position.set(camLocalX, camLocalY, camLocalZ);
+    const cosEl = Math.cos(this.camElevation);
+    this._camLocal.set(
+      this.camDistance * cosEl * Math.sin(this.camAzimuth),
+      this.camDistance * Math.sin(this.camElevation),
+      this.camDistance * cosEl * Math.cos(this.camAzimuth)
+    );
+    this._camLocal.applyQuaternion(this._cameraFrameQuat);
+
+    this._camUpVec.set(0, 1, 0).applyQuaternion(this._cameraFrameQuat);
+
+    this.camera.position.copy(this._camLocal);
+    this.camera.up.copy(this._camUpVec);
     this.camera.lookAt(0, 0, 0);
 
-    // Adaptive near plane prevents clipping/z-fighting across 5m..680km zoom range
     const desiredNear = Math.max(0.3, Math.min(200, this.camDistance * 0.008));
     if (Math.abs(this.camera.near - desiredNear) > desiredNear * 0.15) {
       this.camera.near = desiredNear;
@@ -208,12 +264,11 @@ export class SceneRenderer {
     }
 
     const worldCamPos = {
-      x: this.floatingOrigin.x + camLocalX,
-      y: this.floatingOrigin.y + camLocalY,
-      z: this.floatingOrigin.z + camLocalZ,
+      x: this.floatingOrigin.x + this._camLocal.x,
+      y: this.floatingOrigin.y + this._camLocal.y,
+      z: this.floatingOrigin.z + this._camLocal.z,
     };
 
-    // Sky color smoothly transitions from Earth daylight -> twilight -> deep space
     const camAlt = Math.max(
       0,
       Math.hypot(worldCamPos.x, worldCamPos.y, worldCamPos.z) - EARTH.radius
@@ -229,11 +284,10 @@ export class SceneRenderer {
     }
     this.renderer.setClearColor(this._bgColor, 1);
 
-    // Keep shadow-casting sunlight aligned with local target
-    this.sunLight.position.set(100, 130, 160);
+    this.sunLight.position.set(150, 50, 120);
     this.sunLight.target.position.set(0, 0, 0);
 
-    this.celestial.update(worldCamPos, this.floatingOrigin, simTime);
+    this.celestial.update(worldCamPos, this.floatingOrigin, simTime, p);
     this._syncRocketVisuals(realTimeSec);
 
     this.renderer.render(this.scene, this.camera);

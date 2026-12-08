@@ -81,3 +81,104 @@ export function getGravityAcceleration(x, y, z, t) {
 
 export const MOON_SOI_RADIUS =
   MOON.orbitRadius * Math.pow(MOON.mu / EARTH.mu, 0.4); // ~56,800 m
+
+/**
+ * Universal planetary proximity & reentry/landing detector for all bodies (Earth & Moon).
+ * Determines whether camera should lock to horizontal surface frame (localUp = normal from planet center)
+ * and computes atmospheric reentry intensity.
+ */
+export function detectPlanetaryProximity(pos, vel, simTime) {
+  const moon = getMoonState(simTime);
+
+  const rE = Math.hypot(pos.x, pos.y, pos.z);
+  const altEarth = rE - EARTH.radius;
+
+  const dxM = pos.x - moon.x;
+  const dyM = pos.y - moon.y;
+  const dzM = pos.z - moon.z;
+  const rM = Math.hypot(dxM, dyM, dzM);
+  const altMoon = rM - MOON.radius;
+
+  // Choose closest body by normalized surface proximity
+  const inMoonApproach = altMoon <= MOON.radius * 0.85;
+  const inEarthApproach = altEarth <= EARTH.atmosphereHeight * 1.18;
+
+  if (inMoonApproach && (!inEarthApproach || altMoon < altEarth)) {
+    const invRM = rM > 1e-6 ? 1 / rM : 1;
+    const nx = dxM * invRM;
+    const ny = dyM * invRM;
+    const nz = dzM * invRM;
+
+    const rvx = vel.x - moon.vx;
+    const rvy = vel.y - moon.vy;
+    const rvz = vel.z - moon.vz;
+    const radialVel = rvx * nx + rvy * ny + rvz * nz;
+    const relSpeed = Math.hypot(rvx, rvy, rvz);
+    const isDescent = altMoon < MOON.radius * 0.5 && radialVel < -12 && relSpeed > 35;
+
+    return {
+      bodyName: 'Moon',
+      bodyCenter: { x: moon.x, y: moon.y, z: moon.z },
+      altitude: altMoon,
+      localUp: { x: nx, y: ny, z: nz },
+      surfaceMode: true,
+      isReentry: isDescent,
+      reentryIntensity: 0, // Moon has no atmosphere for plasma heating
+    };
+  }
+
+  if (inEarthApproach) {
+    const invRE = rE > 1e-6 ? 1 / rE : 1;
+    const nx = pos.x * invRE;
+    const ny = pos.y * invRE;
+    const nz = pos.z * invRE;
+
+    const radialVel = vel.x * nx + vel.y * ny + vel.z * nz;
+    const speed = Math.hypot(vel.x, vel.y, vel.z);
+    const atmo = getAtmosphereAtAltitude(altEarth);
+    const isReentry =
+      altEarth < EARTH.atmosphereHeight &&
+      radialVel < -15 &&
+      speed > 180 &&
+      atmo.pressureRatio > 0.015;
+
+    const heatRaw = isReentry
+      ? Math.min(1, (atmo.pressureRatio * speed) / 280)
+      : 0;
+
+    return {
+      bodyName: 'Earth',
+      bodyCenter: { x: 0, y: 0, z: 0 },
+      altitude: altEarth,
+      localUp: { x: nx, y: ny, z: nz },
+      surfaceMode: true,
+      isReentry,
+      reentryIntensity: heatRaw,
+    };
+  }
+
+  // Outside surface envelope: still expose nearest body localUp for reference
+  if (rM <= MOON_SOI_RADIUS) {
+    const invRM = rM > 1e-6 ? 1 / rM : 1;
+    return {
+      bodyName: 'Moon',
+      bodyCenter: { x: moon.x, y: moon.y, z: moon.z },
+      altitude: altMoon,
+      localUp: { x: dxM * invRM, y: dyM * invRM, z: dzM * invRM },
+      surfaceMode: false,
+      isReentry: false,
+      reentryIntensity: 0,
+    };
+  }
+
+  const invRE = rE > 1e-6 ? 1 / rE : 1;
+  return {
+    bodyName: 'Earth',
+    bodyCenter: { x: 0, y: 0, z: 0 },
+    altitude: altEarth,
+    localUp: { x: pos.x * invRE, y: pos.y * invRE, z: pos.z * invRE },
+    surfaceMode: false,
+    isReentry: false,
+    reentryIntensity: 0,
+  };
+}

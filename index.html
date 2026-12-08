@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AETHERIA // Three.js Space Flight Simulator</title>
+  <title>AETHERIA // Space Flight Simulator</title>
   <link rel="stylesheet" href="styles/main.css" />
   <script type="importmap">
     {
@@ -16,143 +16,125 @@
 </head>
 <body>
   <div id="loading-overlay" class="loading-overlay">
-    <div style="font-size: 16px; font-weight: 700;">AETHERIA SPACEFLIGHT SIMULATOR</div>
-    <div class="muted-note">Loading Forma GLB rocket parts &amp; planetary chunks...</div>
+    <div class="loading-title">AETHERIA</div>
+    <div class="muted-note">Preparing launchpad &amp; orbital systems...</div>
   </div>
 
   <header class="topbar">
     <div class="brand">
       <span class="brand-dot"></span>
-      <span>AETHERIA SIM</span>
+      <span>AETHERIA</span>
     </div>
 
     <nav class="mode-tabs">
-      <button class="tab-btn active" data-mode-btn="flight">Flight View</button>
-      <button class="tab-btn" data-mode-btn="map">Orbital Map (M)</button>
-      <button class="tab-btn" data-mode-btn="blueprint">Blueprint Builder (B)</button>
+      <button class="tab-btn active" data-mode-btn="flight">Flight</button>
+      <button class="tab-btn" data-mode-btn="map">Map (M)</button>
+      <button class="tab-btn" data-mode-btn="blueprint">Build (B)</button>
     </nav>
 
     <div class="topbar-right">
       <div class="warp-group">
-        <span class="warp-label">Warp</span>
         <button class="warp-btn active" data-warp="1">1x</button>
-        <button class="warp-btn" data-warp="2">2x</button>
         <button class="warp-btn" data-warp="5">5x</button>
-        <button class="warp-btn" data-warp="10">10x</button>
-        <button class="warp-btn" data-warp="50">50x</button>
+        <button class="warp-btn" data-warp="25">25x</button>
         <button class="warp-btn" data-warp="100">100x</button>
-        <button class="warp-btn" data-warp="250">250x</button>
       </div>
-      <span id="hud-chunk-stats" class="mono-stat">Chunks E:0 · M:0 · S:0</span>
+      <button id="hud-vessels-btn" class="tab-btn">Vessels (<span id="hud-entity-count">0</span>)</button>
       <span id="hud-sim-clock" class="mono-stat">T+00:00</span>
     </div>
   </header>
 
   <main class="stage">
     <!-- FLIGHT 3D VIEW -->
-    <section id="flight-view" style="width:100%; height:100%; position:relative;">
+    <section id="flight-view" class="view-pane">
       <div id="three-host"></div>
 
+      <!-- Contextual Top Status (Only visible for alerts, reentry, or active nav burn) -->
       <div class="hud-top-center">
-        <div id="hud-probe-status" class="pill ok">PROBE ONLINE</div>
+        <div id="hud-nav-pill" class="pill nav hidden"></div>
+        <div id="hud-reentry-pill" class="pill reentry hidden">REENTRY</div>
         <div id="hud-alert-banner" class="alert-banner"></div>
       </div>
 
-      <div class="hud-left">
-        <div class="panel">
-          <div class="panel-header">
-            <h2>Entities (<span id="hud-entity-count">0</span>)</h2>
-            <span class="badge">[ / ]</span>
-          </div>
-          <div id="hud-entity-list" class="entity-list"></div>
+      <!-- Toggleable Vessels & Fuel Drawer (Closed by default to keep screen clean) -->
+      <aside id="hud-vessels-drawer" class="panel vessels-drawer hidden">
+        <div class="panel-header">
+          <h2>Active Vessels</h2>
+          <span class="badge">[ / ]</span>
         </div>
+        <div id="hud-entity-list" class="entity-list"></div>
 
-        <div class="panel">
-          <div class="panel-header">
-            <h2>Smart Fuel Physics</h2>
-            <label class="checkbox-inline">
-              <input id="hud-com-toggle" type="checkbox" /> CoM
-            </label>
-          </div>
-          <div class="fuel-controls-row">
-            <span class="muted-note">Drain</span>
-            <select id="hud-drain-mode" class="input-select compact">
-              <option value="bottom_up">Bottom-Up</option>
-              <option value="top_down">Top-Down</option>
-              <option value="balanced">Balanced</option>
-            </select>
-          </div>
-          <div id="hud-com-readout" class="com-readout">CoM Y: --</div>
-          <div id="hud-fuel-list" class="tank-list"></div>
+        <div class="drawer-divider"></div>
+        <div class="panel-header">
+          <h2>Fuel Tanks</h2>
+          <select id="hud-drain-mode" class="input-select compact">
+            <option value="bottom_up">Bottom-Up</option>
+            <option value="top_down">Top-Down</option>
+            <option value="balanced">Balanced</option>
+          </select>
         </div>
-      </div>
+        <div id="hud-fuel-list" class="tank-list"></div>
+      </aside>
 
+      <!-- Corner Mini Map & Zoom -->
       <div class="hud-right-top">
-        <div id="mini-map-wrap" class="mini-map-wrap" title="Click to open Orbital Map (M)">
+        <div id="mini-map-wrap" class="mini-map-wrap" title="Open Orbital Map (M)">
           <canvas id="mini-map-canvas"></canvas>
-          <span class="mini-map-tag">ORBITAL MAP (M)</span>
+          <span class="mini-map-tag">MAP</span>
         </div>
         <div class="panel cam-zoom-bar">
-          <button id="cam-zoom-in" class="btn" title="Zoom In (+)">Zoom +</button>
-          <button id="cam-zoom-out" class="btn" title="Zoom Out (-)">Zoom -</button>
-          <button id="cam-zoom-reset" class="btn" title="Reset Camera">Reset</button>
+          <button id="cam-zoom-out" class="icon-btn" title="Zoom Out (-)">-</button>
+          <button id="cam-zoom-in" class="icon-btn" title="Zoom In (+)">+</button>
         </div>
       </div>
 
+      <!-- Minimal Bottom Flight Console -->
       <div class="panel hud-bottom">
-        <div class="telemetry-grid">
-          <div class="tele-cell"><span>Altitude</span><strong id="tele-alt">0 m</strong></div>
-          <div class="tele-cell"><span>Speed</span><strong id="tele-speed">0.0 m/s</strong></div>
-          <div class="tele-cell"><span>Apoapsis</span><strong id="tele-ap">0 m</strong></div>
-          <div class="tele-cell"><span>Periapsis</span><strong id="tele-pe">0 m</strong></div>
-          <div class="tele-cell"><span>TWR</span><strong id="tele-twr">0.00</strong></div>
-          <div class="tele-cell"><span>SOI</span><strong id="tele-body">Earth</strong></div>
-          <div class="tele-cell"><span>Atmo</span><strong id="tele-atmo">100%</strong></div>
-          <div class="tele-cell"><span>Mass</span><strong id="tele-mass">0 kg</strong></div>
+        <div class="telemetry-strip">
+          <div class="tele-cell"><span>ALT</span><strong id="tele-alt">0 m</strong></div>
+          <div class="tele-cell"><span>SPEED</span><strong id="tele-speed">0 m/s</strong></div>
+          <div class="tele-cell"><span>FUEL</span><strong id="tele-fuel">100%</strong></div>
+          <div class="tele-cell"><span>ORBIT</span><strong id="tele-orbit">ON PAD</strong></div>
         </div>
 
         <div class="flight-controls">
-          <div class="throttle-col">
+          <div class="throttle-wrap">
             <div class="throttle-head">
               <span>THROTTLE</span>
               <span id="ctrl-throttle-val">100%</span>
             </div>
             <input id="ctrl-throttle" type="range" min="0" max="100" value="100" />
-            <div class="btn-row">
-              <button id="ctrl-engine-btn" class="btn btn-engine" title="Toggle Engine (Space)">ENGINE: OFF</button>
-              <button id="ctrl-sas-btn" class="btn btn-sas" title="Toggle SAS (T)">SAS: ON</button>
-            </div>
           </div>
 
-          <div class="wasd-pad" title="Attitude Controls: W/S Pitch, A/D Yaw, Q/E Roll">
-            <div id="key-q" class="kcap">Q</div>
-            <div id="key-w" class="kcap">W</div>
-            <div id="key-e" class="kcap">E</div>
-            <div id="key-a" class="kcap">A</div>
-            <div id="key-s" class="kcap">S</div>
-            <div id="key-d" class="kcap">D</div>
+          <button id="ctrl-engine-btn" class="btn btn-engine" title="Engine Ignition (Space)">IGNITE</button>
+
+          <div class="wasd-mini" title="W/S Pitch · A/D Yaw · Q/E Roll">
+            <span id="key-w" class="kdot">W</span>
+            <span id="key-a" class="kdot">A</span>
+            <span id="key-s" class="kdot">S</span>
+            <span id="key-d" class="kdot">D</span>
           </div>
         </div>
       </div>
     </section>
 
     <!-- FULLSCREEN ORBITAL MAP VIEW -->
-    <section id="map-view" class="hidden" style="width:100%; height:100%; position:relative;">
+    <section id="map-view" class="view-pane hidden">
       <canvas id="orbital-map-canvas"></canvas>
       <div class="panel map-overlay-bar">
-        <span class="panel-title">Orbital Trajectory</span>
         <button class="btn" data-map-focus="rocket">Rocket</button>
         <button class="btn" data-map-focus="earth">Earth</button>
         <button class="btn" data-map-focus="moon">Moon</button>
-        <button class="btn" data-map-focus="system">Earth-Moon</button>
-        <button id="map-zoom-in" class="btn">+</button>
-        <button id="map-zoom-out" class="btn">-</button>
-        <span class="muted-note">Scroll to zoom · Drag to pan · Click rocket to focus</span>
+        <button class="btn" data-map-focus="system">System</button>
+        <button id="map-zoom-in" class="icon-btn">+</button>
+        <button id="map-zoom-out" class="icon-btn">-</button>
+        <button id="map-clear-nav" class="btn hidden">Clear Nav</button>
+        <span id="map-nav-hint" class="map-hint">Click Moon or Earth to navigate</span>
       </div>
     </section>
 
     <!-- BLUEPRINT BUILDER VIEW -->
-    <section id="blueprint-view" class="hidden" style="width:100%; height:100%;"></section>
+    <section id="blueprint-view" class="view-pane hidden"></section>
   </main>
 
   <script type="module" src="src/main.js"></script>

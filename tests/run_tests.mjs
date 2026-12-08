@@ -4,7 +4,12 @@ import { Blueprint, createPresetBlueprints } from '../src/blueprint/Blueprint.js
 import { EntityManager } from '../src/entities/EntityManager.js';
 import { PhysicsEngine } from '../src/physics/PhysicsEngine.js';
 import { computeOrbitalElements, predictTrajectory } from '../src/physics/OrbitMath.js';
-import { getAtmosphereAtAltitude, getMoonState } from '../src/physics/GravityField.js';
+import { computeNavigationPlan } from '../src/physics/Navigation.js';
+import {
+  detectPlanetaryProximity,
+  getAtmosphereAtAltitude,
+  getMoonState,
+} from '../src/physics/GravityField.js';
 import { PlanetChunkTree, SpaceSectorManager } from '../src/world/ChunkManager.js';
 
 let passed = 0;
@@ -174,6 +179,66 @@ test('ChunkManager subdivides planet quadtree near camera and streams space sect
   const s2 = sectors.update(65000, 0, 0);
   assert.equal(s2.total, 27);
   assert.ok(s2.added.length > 0 && s2.removed.length > 0);
+});
+
+test('Navigation computes burn point, delta-v, and dotted transfer trajectory for Moon and Earth', () => {
+  const presets = createPresetBlueprints();
+  const em = new EntityManager();
+  const rocket = em.spawnRocket(presets[0], 0);
+
+  // Place rocket in circular 15km Earth orbit
+  const rOrbit = EARTH.radius + 15000;
+  const vCirc = Math.sqrt(EARTH.mu / rOrbit);
+  rocket.landed = false;
+  rocket.pos = { x: 0, y: rOrbit, z: 0 };
+  rocket.vel = { x: vCirc, y: 0, z: 0 };
+  rocket.updateTelemetry(0);
+
+  const navToMoon = computeNavigationPlan(rocket, 'Moon', 0);
+  assert.ok(navToMoon, 'Expected Earth->Moon navigation plan');
+  assert.ok(navToMoon.burnPoint, 'Expected burnPoint on orbit');
+  assert.ok(navToMoon.deltaV > 150 && navToMoon.deltaV < 450, `Unexpected TLI dV: ${navToMoon.deltaV}`);
+  assert.ok(navToMoon.transferPoints.length > 30, 'Expected dotted transfer trajectory points');
+
+  // Place rocket in 4km Moon orbit and navigate back to Earth
+  const moon = getMoonState(0);
+  const rMoonOrb = MOON.radius + 4000;
+  const vMoonCirc = Math.sqrt(MOON.mu / rMoonOrb);
+  rocket.pos = { x: moon.x, y: moon.y + rMoonOrb, z: 0 };
+  rocket.vel = { x: moon.vx - vMoonCirc, y: moon.vy, z: 0 };
+  rocket.updateTelemetry(0);
+
+  const navToEarth = computeNavigationPlan(rocket, 'Earth', 0);
+  assert.ok(navToEarth, 'Expected Moon->Earth return plan');
+  assert.ok(navToEarth.burnPoint, 'Expected return burnPoint');
+  assert.ok(navToEarth.deltaV > 10, `Expected positive return dV, got ${navToEarth.deltaV}`);
+  assert.ok(navToEarth.transferPoints.length > 20);
+});
+
+test('Reentry & planetary proximity detection triggers horizontal ground frame for Earth and Moon', () => {
+  // Bottom of Earth reentry
+  const southPos = { x: 0, y: -(EARTH.radius + 3500), z: 0 };
+  const southVel = { x: 180, y: 260, z: 0 }; // moving inward (+Y toward surface)
+  const proxEarth = detectPlanetaryProximity(southPos, southVel, 0);
+  assert.equal(proxEarth.bodyName, 'Earth');
+  assert.equal(proxEarth.surfaceMode, true);
+  assert.equal(proxEarth.isReentry, true);
+  assert.ok(proxEarth.reentryIntensity > 0);
+  assert.ok(proxEarth.localUp.y < -0.99, 'South pole localUp should point -Y');
+
+  // Bottom of Moon approach
+  const moon = getMoonState(0);
+  const moonBottomPos = { x: moon.x, y: moon.y - (MOON.radius + 2000), z: 0 };
+  const moonBottomVel = { x: moon.vx, y: moon.vy + 60, z: 0 }; // descending inward (+Y)
+  const proxMoon = detectPlanetaryProximity(moonBottomPos, moonBottomVel, 0);
+  assert.equal(proxMoon.bodyName, 'Moon');
+  assert.equal(proxMoon.surfaceMode, true);
+  assert.equal(proxMoon.isReentry, true);
+  assert.ok(proxMoon.localUp.y < -0.99, 'Moon bottom localUp should point -Y');
+
+  // Deep space outside surface mode
+  const deepProx = detectPlanetaryProximity({ x: 0, y: 180000, z: 0 }, { x: 400, y: 0, z: 0 }, 0);
+  assert.equal(deepProx.surfaceMode, false);
 });
 
 console.log(`\nALL ${passed} SIMULATION TESTS PASSED!`);

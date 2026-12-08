@@ -1,8 +1,9 @@
-import { EARTH, TIME_WARP_LEVELS } from '../config/constants.js';
+import { EARTH } from '../config/constants.js';
+import { computeNavigationPlan } from '../physics/Navigation.js';
 
 function fmtDist(m) {
-  if (!Number.isFinite(m)) return 'ESCAPE';
-  if (Math.abs(m) >= 1000) return `${(m / 1000).toFixed(2)} km`;
+  if (!Number.isFinite(m)) return 'ESC';
+  if (Math.abs(m) >= 1000) return `${(m / 1000).toFixed(1)} km`;
   return `${Math.round(m)} m`;
 }
 
@@ -19,46 +20,42 @@ export class HudController {
     this.sceneRenderer = sceneRenderer;
     this.orbitalMap = orbitalMap;
     this.onModeChange = onModeChange;
+    this._lastNavCheck = -1;
+    this._cachedNav = null;
 
     this.els = {
       modeBtns: document.querySelectorAll('[data-mode-btn]'),
       warpBtns: document.querySelectorAll('[data-warp]'),
-      chunkStats: document.getElementById('hud-chunk-stats'),
       simClock: document.getElementById('hud-sim-clock'),
+      vesselsBtn: document.getElementById('hud-vessels-btn'),
+      vesselsDrawer: document.getElementById('hud-vessels-drawer'),
       entityList: document.getElementById('hud-entity-list'),
       entityCount: document.getElementById('hud-entity-count'),
       fuelList: document.getElementById('hud-fuel-list'),
       drainMode: document.getElementById('hud-drain-mode'),
-      comReadout: document.getElementById('hud-com-readout'),
-      comToggle: document.getElementById('hud-com-toggle'),
-      probeStatus: document.getElementById('hud-probe-status'),
+      navPill: document.getElementById('hud-nav-pill'),
+      reentryPill: document.getElementById('hud-reentry-pill'),
       alertBanner: document.getElementById('hud-alert-banner'),
       teleAlt: document.getElementById('tele-alt'),
       teleSpeed: document.getElementById('tele-speed'),
-      teleAp: document.getElementById('tele-ap'),
-      telePe: document.getElementById('tele-pe'),
-      teleTwr: document.getElementById('tele-twr'),
-      teleBody: document.getElementById('tele-body'),
-      teleAtmo: document.getElementById('tele-atmo'),
-      teleMass: document.getElementById('tele-mass'),
+      teleFuel: document.getElementById('tele-fuel'),
+      teleOrbit: document.getElementById('tele-orbit'),
       engineBtn: document.getElementById('ctrl-engine-btn'),
-      sasBtn: document.getElementById('ctrl-sas-btn'),
       throttleSlider: document.getElementById('ctrl-throttle'),
       throttleVal: document.getElementById('ctrl-throttle-val'),
       zoomInBtn: document.getElementById('cam-zoom-in'),
       zoomOutBtn: document.getElementById('cam-zoom-out'),
-      zoomResetBtn: document.getElementById('cam-zoom-reset'),
       mapFocusBtns: document.querySelectorAll('[data-map-focus]'),
       mapZoomIn: document.getElementById('map-zoom-in'),
       mapZoomOut: document.getElementById('map-zoom-out'),
+      mapClearNav: document.getElementById('map-clear-nav'),
+      mapNavHint: document.getElementById('map-nav-hint'),
       miniMapWrap: document.getElementById('mini-map-wrap'),
       wasdKeys: {
         w: document.getElementById('key-w'),
         a: document.getElementById('key-a'),
         s: document.getElementById('key-s'),
         d: document.getElementById('key-d'),
-        q: document.getElementById('key-q'),
-        e: document.getElementById('key-e'),
       },
     };
 
@@ -76,21 +73,22 @@ export class HudController {
 
     this.els.warpBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
-        const w = Number(btn.dataset.warp);
-        this.physics.setTimeWarp(w);
+        this.physics.setTimeWarp(Number(btn.dataset.warp));
         this._syncWarpButtons();
       });
     });
 
-    this.els.drainMode.addEventListener('change', (e) => {
-      const active = this.entityManager.getActive();
-      if (active) {
-        active.fuelSystem.setDrainMode(e.target.value);
-      }
+    this.els.vesselsBtn.addEventListener('click', () => {
+      this.els.vesselsDrawer.classList.toggle('hidden');
+      this.els.vesselsBtn.classList.toggle(
+        'active',
+        !this.els.vesselsDrawer.classList.contains('hidden')
+      );
     });
 
-    this.els.comToggle.addEventListener('change', (e) => {
-      this.sceneRenderer.showComGizmo = e.target.checked;
+    this.els.drainMode.addEventListener('change', (e) => {
+      const active = this.entityManager.getActive();
+      if (active) active.fuelSystem.setDrainMode(e.target.value);
     });
 
     this.els.engineBtn.addEventListener('click', () => {
@@ -98,21 +96,13 @@ export class HudController {
       if (active) active.toggleEngine();
     });
 
-    this.els.sasBtn.addEventListener('click', () => {
-      const active = this.entityManager.getActive();
-      if (active) active.toggleSAS();
-    });
-
     this.els.throttleSlider.addEventListener('input', (e) => {
       const active = this.entityManager.getActive();
-      if (active) {
-        active.setThrottle(Number(e.target.value) / 100);
-      }
+      if (active) active.setThrottle(Number(e.target.value) / 100);
     });
 
     this.els.zoomInBtn.addEventListener('click', () => this.sceneRenderer.zoomBy(0.68));
     this.els.zoomOutBtn.addEventListener('click', () => this.sceneRenderer.zoomBy(1.45));
-    this.els.zoomResetBtn.addEventListener('click', () => this.sceneRenderer.resetCamera());
 
     this.els.mapFocusBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -121,10 +111,26 @@ export class HudController {
     });
     this.els.mapZoomIn.addEventListener('click', () => this.orbitalMap.zoomBy(1.5));
     this.els.mapZoomOut.addEventListener('click', () => this.orbitalMap.zoomBy(0.66));
+    this.els.mapClearNav.addEventListener('click', () => {
+      const active = this.entityManager.getActive();
+      if (active) {
+        active.navTarget = null;
+        this.syncMapNavUI();
+      }
+    });
 
     this.els.miniMapWrap.addEventListener('click', () => {
       this.onModeChange('map');
     });
+  }
+
+  syncMapNavUI() {
+    const active = this.entityManager.getActive();
+    const target = active?.navTarget;
+    this.els.mapClearNav.classList.toggle('hidden', !target);
+    this.els.mapNavHint.textContent = target
+      ? `Target: ${target} · Follow dotted path at BURN node`
+      : 'Click Moon or Earth to navigate';
   }
 
   _syncWarpButtons() {
@@ -137,6 +143,11 @@ export class HudController {
     this.els.modeBtns.forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.modeBtn === mode);
     });
+    if (mode !== 'flight') {
+      this.els.vesselsDrawer.classList.add('hidden');
+      this.els.vesselsBtn.classList.remove('active');
+    }
+    this.syncMapNavUI();
   }
 
   renderEntityList() {
@@ -159,7 +170,7 @@ export class HudController {
         : ent.orbit?.inMoonSOI
         ? 'MOON SOI'
         : (ent.altitudeEarth || 0) > EARTH.atmosphereHeight
-        ? 'SPACE'
+        ? 'ORBIT'
         : 'ASCENT';
 
       row.innerHTML = `
@@ -168,14 +179,15 @@ export class HudController {
             <span class="dot ${ent.hasProbe ? 'ok' : 'err'}"></span>
             <span>${ent.name}</span>
           </div>
-          <div class="entity-sub">${stateTag} · Fuel ${fuelPct}% · ${fmtDist(ent.altitudeEarth || 0)}</div>
+          <div class="entity-sub">${stateTag} · ${fuelPct}% fuel · ${fmtDist(ent.altitudeEarth || 0)}</div>
         </div>
-        <button class="icon-btn danger" title="Recover / Remove">✕</button>
+        <button class="icon-btn danger" title="Recover">✕</button>
       `;
 
       row.querySelector('.entity-row-main').addEventListener('click', () => {
         this.entityManager.setActive(ent.id);
         this.renderEntityList();
+        this.syncMapNavUI();
       });
       row.querySelector('.icon-btn').addEventListener('click', (e) => {
         e.stopPropagation();
@@ -186,100 +198,113 @@ export class HudController {
     }
   }
 
-  update(activeKeys) {
-    // Clock & chunk stats
+  update(activeKeys, realTimeSec = 0) {
     const t = Math.floor(this.physics.simTime);
     const mins = String(Math.floor(t / 60)).padStart(2, '0');
     const secs = String(t % 60).padStart(2, '0');
     this.els.simClock.textContent = `T+${mins}:${secs}`;
 
-    const st = this.sceneRenderer.celestial.stats;
-    this.els.chunkStats.textContent = `Chunks E:${st.earthChunks} · M:${st.moonChunks} · S:${st.starSectors}`;
-
     const ent = this.entityManager.getActive();
-    if (!ent) {
-      this.els.probeStatus.className = 'pill err';
-      this.els.probeStatus.textContent = 'NO ACTIVE ROCKET';
-      return;
-    }
+    if (!ent) return;
 
-    // Probe status & alert banner
-    if (ent.hasProbe) {
-      this.els.probeStatus.className = 'pill ok';
-      this.els.probeStatus.textContent = 'PROBE ONLINE';
-    } else {
-      this.els.probeStatus.className = 'pill err';
-      this.els.probeStatus.textContent = 'NO PROBE — UNCONTROLLABLE';
-    }
-
+    // Alert banner (only shown on missing probe / crash / error)
     if (ent.lastControlAlert) {
       this.els.alertBanner.textContent = ent.lastControlAlert;
       this.els.alertBanner.classList.add('visible');
     } else if (!ent.hasProbe) {
-      this.els.alertBanner.textContent =
-        'NO PROBE CORE INSTALLED: WASD & Engine Ignition Disabled';
+      this.els.alertBanner.textContent = 'NO PROBE CORE — UNCONTROLLABLE';
       this.els.alertBanner.classList.add('visible');
     } else {
       this.els.alertBanner.classList.remove('visible');
     }
 
-    // Telemetry
+    // Reentry pill (only during reentry / lunar landing descent)
+    const isReentry = Boolean(ent.proximity?.isReentry && !ent.landed && !ent.crashed);
+    this.els.reentryPill.classList.toggle('hidden', !isReentry);
+    if (isReentry) {
+      this.els.reentryPill.textContent =
+        ent.proximity.bodyName === 'Moon' ? 'LUNAR DESCENT' : 'REENTRY';
+    }
+
+    // Navigation guidance pill (only when a target planet is selected)
+    if (ent.navTarget) {
+      if (realTimeSec - this._lastNavCheck > 0.25) {
+        this._lastNavCheck = realTimeSec;
+        this._cachedNav = computeNavigationPlan(
+          ent,
+          ent.navTarget,
+          this.physics.simTime
+        );
+      }
+      if (this._cachedNav) {
+        this.els.navPill.classList.remove('hidden');
+        this.els.navPill.classList.toggle(
+          'burn-now',
+          this._cachedNav.status === 'BURN_NOW'
+        );
+        this.els.navPill.textContent = `NAV → ${ent.navTarget.toUpperCase()} · ${this._cachedNav.summary}`;
+      } else {
+        this.els.navPill.classList.add('hidden');
+      }
+    } else {
+      this.els.navPill.classList.add('hidden');
+    }
+
+    // Minimal Bottom Telemetry Strip: ALT, SPEED, FUEL %, ORBIT (Ap / Pe)
     const alt = ent.orbit?.inMoonSOI ? ent.altitudeMoon : ent.altitudeEarth || 0;
     const speed = ent.orbit ? ent.orbit.speed : 0;
-    const twr = ent.wetMass > 0 ? ent.currentThrust / (ent.wetMass * 9.81) : 0;
+    const fuelPct =
+      ent.fuelSystem.totalFuelMax > 0
+        ? Math.round((ent.fuelSystem.fuelRemaining / ent.fuelSystem.totalFuelMax) * 100)
+        : 0;
 
     this.els.teleAlt.textContent = fmtDist(alt);
-    this.els.teleSpeed.textContent = `${speed.toFixed(1)} m/s`;
-    this.els.teleAp.textContent = fmtDist(ent.orbit?.apoapsisAlt ?? 0);
-    this.els.telePe.textContent = fmtDist(ent.orbit?.periapsisAlt ?? 0);
-    this.els.teleTwr.textContent = twr.toFixed(2);
-    this.els.teleBody.textContent = ent.orbit?.referenceBody || 'Earth';
-    this.els.teleAtmo.textContent = `${Math.round(ent.currentPressure * 100)}%`;
-    this.els.teleMass.textContent = `${Math.round(ent.wetMass).toLocaleString()} kg`;
+    this.els.teleSpeed.textContent = `${Math.round(speed)} m/s`;
+    this.els.teleFuel.textContent = `${fuelPct}%`;
+    if (ent.landed) {
+      this.els.teleOrbit.textContent = `ON ${ent.landedBody?.toUpperCase() || 'PAD'}`;
+    } else if (ent.orbit?.isEscape) {
+      this.els.teleOrbit.textContent = `ESC (${fmtDist(ent.orbit.periapsisAlt)} Pe)`;
+    } else {
+      this.els.teleOrbit.textContent = `${fmtDist(ent.orbit?.apoapsisAlt ?? 0)} / ${fmtDist(ent.orbit?.periapsisAlt ?? 0)}`;
+    }
 
-    // Engine & Controls
-    this.els.engineBtn.textContent = ent.engineOn ? 'ENGINE: ON' : 'ENGINE: OFF';
+    // Engine & Throttle
+    this.els.engineBtn.textContent = ent.engineOn ? 'CUTOFF' : 'IGNITE';
     this.els.engineBtn.classList.toggle('firing', ent.engineOn);
     this.els.engineBtn.disabled = !ent.hasProbe || ent.crashed;
-
-    this.els.sasBtn.textContent = ent.sasEnabled ? 'SAS: ON' : 'SAS: OFF';
-    this.els.sasBtn.classList.toggle('active', ent.sasEnabled && ent.hasProbe);
-    this.els.sasBtn.disabled = !ent.hasProbe;
 
     const thrPct = Math.round(ent.throttle * 100);
     this.els.throttleSlider.value = String(thrPct);
     this.els.throttleSlider.disabled = !ent.hasProbe;
     this.els.throttleVal.textContent = `${thrPct}%`;
 
-    // WASD visualizer
+    // WASD indicator
     for (const [k, el] of Object.entries(this.els.wasdKeys)) {
       if (el) el.classList.toggle('pressed', Boolean(activeKeys[k]) && ent.hasProbe);
     }
 
-    // Smart Fuel Manifest
-    this.els.drainMode.value = ent.fuelSystem.drainMode;
-    this.els.comReadout.textContent = `CoM Y: ${ent.comY.toFixed(2)}m · MoI: ${Math.round(ent.fuelSystem.momentOfInertia).toLocaleString()} kg·m²`;
-
-    const tanks = ent.fuelSystem.getTankStates();
-    if (tanks.length === 0) {
-      this.els.fuelList.innerHTML = '<div class="muted-note">No fuel tanks installed</div>';
-    } else {
-      // Display top-to-bottom visually
-      const ordered = [...tanks].reverse();
-      this.els.fuelList.innerHTML = ordered
-        .map(
-          (t) => `
-        <div class="tank-row">
-          <div class="tank-row-top">
-            <span>${t.name}</span>
-            <span>${t.fuel.toFixed(0)} / ${t.maxFuel}u</span>
-          </div>
-          <div class="tank-bar-bg">
-            <div class="tank-bar-fill" style="width:${t.pct.toFixed(1)}%"></div>
-          </div>
-        </div>`
-        )
-        .join('');
+    // Populate tank bars only when drawer is open
+    if (!this.els.vesselsDrawer.classList.contains('hidden')) {
+      this.els.drainMode.value = ent.fuelSystem.drainMode;
+      const tanks = [...ent.fuelSystem.getTankStates()].reverse();
+      this.els.fuelList.innerHTML =
+        tanks.length === 0
+          ? '<div class="muted-note">No fuel tanks</div>'
+          : tanks
+              .map(
+                (tk) => `
+          <div class="tank-row">
+            <div class="tank-row-top">
+              <span>${tk.name}</span>
+              <span>${tk.fuel.toFixed(0)} / ${tk.maxFuel}u</span>
+            </div>
+            <div class="tank-bar-bg">
+              <div class="tank-bar-fill" style="width:${tk.pct.toFixed(1)}%"></div>
+            </div>
+          </div>`
+              )
+              .join('');
     }
   }
 }

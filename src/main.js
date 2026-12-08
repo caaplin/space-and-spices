@@ -36,7 +36,10 @@ class SpaceFlightApp {
     this.fullMap = new OrbitalMapRenderer(
       document.getElementById('orbital-map-canvas'),
       this.entityManager,
-      { isMini: false }
+      {
+        isMini: false,
+        onNavChange: () => this.hud?.syncMapNavUI(),
+      }
     );
     this.miniMap = new OrbitalMapRenderer(
       document.getElementById('mini-map-canvas'),
@@ -180,7 +183,7 @@ class SpaceFlightApp {
       this.blueprintEditor.renderPreview(dt);
     }
 
-    this.hud.update(this.keys);
+    this.hud.update(this.keys, realSec);
     this._hudListTimer += dt;
     if (this._hudListTimer > 0.5) {
       this._hudListTimer = 0;

@@ -145,21 +145,21 @@ export class BlueprintEditor {
   _init3DPreview() {
     const host = this.rootEl.querySelector('#bp-preview-canvas-host');
     this.previewScene = new THREE.Scene();
-    this.previewScene.background = new THREE.Color(0x0b1220);
+    this.previewScene.background = new THREE.Color(0x160d09);
 
     this.previewCamera = new THREE.PerspectiveCamera(42, 1, 0.2, 200);
     this.previewRenderer = new THREE.WebGLRenderer({ antialias: true });
     this.previewRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     host.appendChild(this.previewRenderer.domElement);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    const keyLight = new THREE.DirectionalLight(0xffcf99, 2.3);
     keyLight.position.set(8, 14, 10);
     this.previewScene.add(keyLight);
 
-    const fillLight = new THREE.HemisphereLight(0x9bc4ff, 0x1b2436, 0.85);
+    const fillLight = new THREE.HemisphereLight(0xffa96b, 0x261410, 0.9);
     this.previewScene.add(fillLight);
 
-    const grid = new THREE.GridHelper(10, 10, 0x2f4b7a, 0x18253d);
+    const grid = new THREE.GridHelper(10, 10, 0x854422, 0x2d180e);
     this.previewScene.add(grid);
   }
 

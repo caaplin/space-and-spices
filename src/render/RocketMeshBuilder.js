@@ -56,10 +56,27 @@ export class RocketMeshBuilder {
     comMarker.visible = false;
     root.add(comMarker);
 
+    // Atmospheric Reentry Plasma Sheath (around rocket nose/upper body)
+    const plasmaH = Math.max(4, analysis.totalHeight * 0.75);
+    const plasmaGeom = new THREE.ConeGeometry(1.55, plasmaH, 24, 1, true);
+    plasmaGeom.translate(0, analysis.totalHeight - plasmaH * 0.35, 0);
+    const plasmaMat = new THREE.MeshBasicMaterial({
+      color: 0xff7b29,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const reentryPlasma = new THREE.Mesh(plasmaGeom, plasmaMat);
+    reentryPlasma.visible = false;
+    root.add(reentryPlasma);
+
     return {
       root,
       engines,
       comMarker,
+      reentryPlasma,
     };
   }
 
@@ -117,6 +134,16 @@ export class RocketMeshBuilder {
         const sLen = Math.max(0.25, entity.throttle) * flicker;
         const sRad = Math.sqrt(Math.max(0.25, entity.throttle)) * vacExpand;
         eng.plume.scale.set(sRad, sLen, sRad);
+      }
+    }
+
+    if (visual.reentryPlasma) {
+      const heat = entity.proximity?.reentryIntensity || 0;
+      visual.reentryPlasma.visible = heat > 0.03 && !entity.landed && !entity.crashed;
+      if (visual.reentryPlasma.visible) {
+        visual.reentryPlasma.material.opacity = Math.min(0.75, heat * 0.65 * flicker);
+        const pulse = 0.96 + 0.08 * Math.sin(timeSec * 36);
+        visual.reentryPlasma.scale.set(pulse, 1, pulse);
       }
     }
   }

@@ -1,6 +1,10 @@
 import { EARTH, FUEL_MASS_PER_UNIT, G0, MOON } from '../config/constants.js';
 import { FuelSystem } from '../physics/FuelSystem.js';
-import { getAtmosphereAtAltitude, getMoonState } from '../physics/GravityField.js';
+import {
+  detectPlanetaryProximity,
+  getAtmosphereAtAltitude,
+  getMoonState,
+} from '../physics/GravityField.js';
 import { computeOrbitalElements } from '../physics/OrbitMath.js';
 import { quatIdentity } from '../physics/QuatMath.js';
 
@@ -48,7 +52,9 @@ export class RocketEntity {
     this.currentDrag = 0;
     this.currentPressure = 1.0;
     this.currentGForce = 1.0;
+    this.navTarget = null;
     this.orbit = computeOrbitalElements(this.pos, this.vel, launchTime);
+    this.proximity = detectPlanetaryProximity(this.pos, this.vel, launchTime);
   }
 
   get wetMass() {
@@ -161,6 +167,7 @@ export class RocketEntity {
 
   updateTelemetry(simTime) {
     this.orbit = computeOrbitalElements(this.pos, this.vel, simTime);
+    this.proximity = detectPlanetaryProximity(this.pos, this.vel, simTime);
     const altEarth = Math.hypot(this.pos.x, this.pos.y, this.pos.z) - EARTH.radius;
     if (altEarth > this.maxAltitude) this.maxAltitude = altEarth;
 

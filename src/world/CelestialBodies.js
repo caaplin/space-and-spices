@@ -181,6 +181,9 @@ export class CelestialBodiesRenderer {
     this.atmosphereMesh = this._createAtmosphereMesh();
     this.scene.add(this.atmosphereMesh);
 
+    this.sunsetSkyDome = this._createSunsetSkyDome();
+    this.scene.add(this.sunsetSkyDome);
+
     this.farStars = this._createFarStarDome();
     this.scene.add(this.farStars);
 
@@ -203,7 +206,7 @@ export class CelestialBodiesRenderer {
     );
     const mat = new THREE.ShaderMaterial({
       uniforms: {
-        uSunDir: { value: new THREE.Vector3(0.6, 0.5, 0.6).normalize() },
+        uSunDir: { value: new THREE.Vector3(0.85, 0.25, 0.45).normalize() },
       },
       vertexShader: `
         varying vec3 vNormalWorld;
@@ -219,9 +222,13 @@ export class CelestialBodiesRenderer {
         varying vec3 vNormalWorld;
         varying vec3 vViewDir;
         void main() {
-          float rim = pow(max(0.0, 0.68 - dot(vNormalWorld, vViewDir)), 2.2);
-          float alpha = clamp(rim * 1.15, 0.0, 0.72);
-          vec3 col = mix(vec3(0.18, 0.52, 0.96), vec3(0.55, 0.82, 1.0), rim);
+          float rim = pow(max(0.0, 0.72 - dot(vNormalWorld, vViewDir)), 2.1);
+          float alpha = clamp(rim * 1.15, 0.0, 0.78);
+          vec3 plum = vec3(0.45, 0.16, 0.34);
+          vec3 pumpkin = vec3(0.98, 0.44, 0.14);
+          vec3 gold = vec3(1.0, 0.78, 0.42);
+          vec3 col = mix(plum, pumpkin, smoothstep(0.05, 0.45, rim));
+          col = mix(col, gold, smoothstep(0.45, 0.90, rim));
           gl_FragColor = vec4(col, alpha);
         }
       `,
@@ -231,6 +238,54 @@ export class CelestialBodiesRenderer {
       depthWrite: false,
     });
     return new THREE.Mesh(geom, mat);
+  }
+
+  _createSunsetSkyDome() {
+    const geom = new THREE.SphereGeometry(1400000, 48, 32);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uLocalUp: { value: new THREE.Vector3(0, 1, 0) },
+        uAtmoPressure: { value: 1.0 },
+        uSunDir: { value: new THREE.Vector3(0.85, 0.20, 0.45).normalize() },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uLocalUp;
+        uniform float uAtmoPressure;
+        uniform vec3 uSunDir;
+        varying vec3 vDir;
+        void main() {
+          if (uAtmoPressure <= 0.002) discard;
+          float h = dot(vDir, normalize(uLocalUp));
+          float sunGlow = pow(max(0.0, dot(vDir, normalize(uSunDir))), 7.0);
+
+          vec3 horizonGold = vec3(1.00, 0.56, 0.22);
+          vec3 midPumpkin = vec3(0.82, 0.29, 0.18);
+          vec3 duskPlum = vec3(0.24, 0.10, 0.24);
+          vec3 twilightDeep = vec3(0.05, 0.03, 0.09);
+
+          vec3 sky = mix(horizonGold, midPumpkin, smoothstep(-0.02, 0.22, h));
+          sky = mix(sky, duskPlum, smoothstep(0.18, 0.55, h));
+          sky = mix(sky, twilightDeep, smoothstep(0.48, 0.95, h));
+          sky += vec3(1.0, 0.72, 0.34) * sunGlow * 0.55;
+
+          float alpha = clamp(uAtmoPressure * 1.15, 0.0, 0.94);
+          gl_FragColor = vec4(sky, alpha);
+        }
+      `,
+      side: THREE.BackSide,
+      transparent: true,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.renderOrder = -10;
+    return mesh;
   }
 
   _createFarStarDome() {
@@ -292,7 +347,19 @@ export class CelestialBodiesRenderer {
     return pts;
   }
 
-  update(worldCamPos, floatingOrigin, simTime) {
+  update(worldCamPos, floatingOrigin, simTime, atmoPressure = 0) {
+    // Sunset Sky Dome centered on camera render origin
+    if (this.sunsetSkyDome) {
+      const len = Math.hypot(worldCamPos.x, worldCamPos.y, worldCamPos.z) || 1;
+      this.sunsetSkyDome.material.uniforms.uLocalUp.value.set(
+        worldCamPos.x / len,
+        worldCamPos.y / len,
+        worldCamPos.z / len
+      );
+      this.sunsetSkyDome.material.uniforms.uAtmoPressure.value = atmoPressure;
+      this.sunsetSkyDome.position.set(0, 0, 0);
+    }
+
     // 1. Update Earth LOD Chunks
     const earthUpdate = this.earthTree.update(
       worldCamPos.x,
