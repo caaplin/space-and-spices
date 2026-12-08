@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AETHERIA // Three.js Space Flight Simulator</title>
+  <link rel="stylesheet" href="styles/main.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="loading-overlay" class="loading-overlay">
+    <div style="font-size: 16px; font-weight: 700;">AETHERIA SPACEFLIGHT SIMULATOR</div>
+    <div class="muted-note">Loading Forma GLB rocket parts &amp; planetary chunks...</div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>AETHERIA SIM</span>
+    </div>
+
+    <nav class="mode-tabs">
+      <button class="tab-btn active" data-mode-btn="flight">Flight View</button>
+      <button class="tab-btn" data-mode-btn="map">Orbital Map (M)</button>
+      <button class="tab-btn" data-mode-btn="blueprint">Blueprint Builder (B)</button>
+    </nav>
+
+    <div class="topbar-right">
+      <div class="warp-group">
+        <span class="warp-label">Warp</span>
+        <button class="warp-btn active" data-warp="1">1x</button>
+        <button class="warp-btn" data-warp="2">2x</button>
+        <button class="warp-btn" data-warp="5">5x</button>
+        <button class="warp-btn" data-warp="10">10x</button>
+        <button class="warp-btn" data-warp="50">50x</button>
+        <button class="warp-btn" data-warp="100">100x</button>
+        <button class="warp-btn" data-warp="250">250x</button>
+      </div>
+      <span id="hud-chunk-stats" class="mono-stat">Chunks E:0 · M:0 · S:0</span>
+      <span id="hud-sim-clock" class="mono-stat">T+00:00</span>
+    </div>
+  </header>
+
+  <main class="stage">
+    <!-- FLIGHT 3D VIEW -->
+    <section id="flight-view" style="width:100%; height:100%; position:relative;">
+      <div id="three-host"></div>
+
+      <div class="hud-top-center">
+        <div id="hud-probe-status" class="pill ok">PROBE ONLINE</div>
+        <div id="hud-alert-banner" class="alert-banner"></div>
+      </div>
+
+      <div class="hud-left">
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Entities (<span id="hud-entity-count">0</span>)</h2>
+            <span class="badge">[ / ]</span>
+          </div>
+          <div id="hud-entity-list" class="entity-list"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Smart Fuel Physics</h2>
+            <label class="checkbox-inline">
+              <input id="hud-com-toggle" type="checkbox" /> CoM
+            </label>
+          </div>
+          <div class="fuel-controls-row">
+            <span class="muted-note">Drain</span>
+            <select id="hud-drain-mode" class="input-select compact">
+              <option value="bottom_up">Bottom-Up</option>
+              <option value="top_down">Top-Down</option>
+              <option value="balanced">Balanced</option>
+            </select>
+          </div>
+          <div id="hud-com-readout" class="com-readout">CoM Y: --</div>
+          <div id="hud-fuel-list" class="tank-list"></div>
+        </div>
+      </div>
+
+      <div class="hud-right-top">
+        <div id="mini-map-wrap" class="mini-map-wrap" title="Click to open Orbital Map (M)">
+          <canvas id="mini-map-canvas"></canvas>
+          <span class="mini-map-tag">ORBITAL MAP (M)</span>
+        </div>
+        <div class="panel cam-zoom-bar">
+          <button id="cam-zoom-in" class="btn" title="Zoom In (+)">Zoom +</button>
+          <button id="cam-zoom-out" class="btn" title="Zoom Out (-)">Zoom -</button>
+          <button id="cam-zoom-reset" class="btn" title="Reset Camera">Reset</button>
+        </div>
+      </div>
+
+      <div class="panel hud-bottom">
+        <div class="telemetry-grid">
+          <div class="tele-cell"><span>Altitude</span><strong id="tele-alt">0 m</strong></div>
+          <div class="tele-cell"><span>Speed</span><strong id="tele-speed">0.0 m/s</strong></div>
+          <div class="tele-cell"><span>Apoapsis</span><strong id="tele-ap">0 m</strong></div>
+          <div class="tele-cell"><span>Periapsis</span><strong id="tele-pe">0 m</strong></div>
+          <div class="tele-cell"><span>TWR</span><strong id="tele-twr">0.00</strong></div>
+          <div class="tele-cell"><span>SOI</span><strong id="tele-body">Earth</strong></div>
+          <div class="tele-cell"><span>Atmo</span><strong id="tele-atmo">100%</strong></div>
+          <div class="tele-cell"><span>Mass</span><strong id="tele-mass">0 kg</strong></div>
+        </div>
+
+        <div class="flight-controls">
+          <div class="throttle-col">
+            <div class="throttle-head">
+              <span>THROTTLE</span>
+              <span id="ctrl-throttle-val">100%</span>
+            </div>
+            <input id="ctrl-throttle" type="range" min="0" max="100" value="100" />
+            <div class="btn-row">
+              <button id="ctrl-engine-btn" class="btn btn-engine" title="Toggle Engine (Space)">ENGINE: OFF</button>
+              <button id="ctrl-sas-btn" class="btn btn-sas" title="Toggle SAS (T)">SAS: ON</button>
+            </div>
+          </div>
+
+          <div class="wasd-pad" title="Attitude Controls: W/S Pitch, A/D Yaw, Q/E Roll">
+            <div id="key-q" class="kcap">Q</div>
+            <div id="key-w" class="kcap">W</div>
+            <div id="key-e" class="kcap">E</div>
+            <div id="key-a" class="kcap">A</div>
+            <div id="key-s" class="kcap">S</div>
+            <div id="key-d" class="kcap">D</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FULLSCREEN ORBITAL MAP VIEW -->
+    <section id="map-view" class="hidden" style="width:100%; height:100%; position:relative;">
+      <canvas id="orbital-map-canvas"></canvas>
+      <div class="panel map-overlay-bar">
+        <span class="panel-title">Orbital Trajectory</span>
+        <button class="btn" data-map-focus="rocket">Rocket</button>
+        <button class="btn" data-map-focus="earth">Earth</button>
+        <button class="btn" data-map-focus="moon">Moon</button>
+        <button class="btn" data-map-focus="system">Earth-Moon</button>
+        <button id="map-zoom-in" class="btn">+</button>
+        <button id="map-zoom-out" class="btn">-</button>
+        <span class="muted-note">Scroll to zoom · Drag to pan · Click rocket to focus</span>
+      </div>
+    </section>
+
+    <!-- BLUEPRINT BUILDER VIEW -->
+    <section id="blueprint-view" class="hidden" style="width:100%; height:100%;"></section>
+  </main>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
