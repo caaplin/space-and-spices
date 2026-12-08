@@ -2,42 +2,42 @@ import { EARTH, FUEL_MASS_PER_UNIT, G0, MOON } from '../config/constants.js';
 import { FuelSystem } from '../physics/FuelSystem.js';
 import {
   detectPlanetaryProximity,
-  getAtmosphereAtAltitude,
-  getMoonState,
+  getAllBodyStates,
 } from '../physics/GravityField.js';
 import { computeOrbitalElements } from '../physics/OrbitMath.js';
 import { quatIdentity } from '../physics/QuatMath.js';
 
 export class RocketEntity {
-  constructor({ id, name, blueprint, spawnPosition, launchTime = 0 }) {
+  constructor({
+    id,
+    name,
+    blueprint,
+    spawnPosition,
+    spawnVelocity = { x: 0, y: 0, z: 0 },
+    launchTime = 0,
+  }) {
     this.id = id;
     this.name = name || blueprint.name || `Rocket-${id}`;
     this.blueprint = blueprint.clone();
     this.analysis = this.blueprint.analyze();
     this.fuelSystem = new FuelSystem(this.analysis, 'bottom_up');
 
-    // Control gate: Probe Core is strictly required!
     this.hasProbe = this.analysis.hasProbe;
     this.hasEngine = this.analysis.hasEngine;
+    this.hasLandingGear = this.analysis.hasLandingGear;
+    this.safeLandingSpeed = this.analysis.safeLandingSpeed || 14.0;
+    this.gearDeployed = true;
 
-    // Position is the rocket's base (y=0 in rocket local space) in world meters (Float64)
     this.pos = { ...spawnPosition };
-    this.vel = { x: 0, y: 0, z: 0 };
+    this.vel = { ...spawnVelocity };
     this.quat = quatIdentity();
-    // Angular velocity in rocket-local axes (rad/s): x=pitch, y=roll, z=yaw
     this.angVel = { x: 0, y: 0, z: 0 };
 
-    // Engine & Flight controls
     this.engineOn = false;
-    this.throttle = 1.0; // [0..1]
-    this.sasEnabled = true; // attitude damping when probe present
-    this.controls = {
-      pitch: 0, // W/S (-1 / +1 around local X)
-      yaw: 0,   // A/D (+1 / -1 around local Z)
-      roll: 0,  // Q/E (+1 / -1 around local Y)
-    };
+    this.throttle = 1.0;
+    this.sasEnabled = true;
+    this.controls = { pitch: 0, yaw: 0, roll: 0 };
 
-    // Flight state & telemetry
     this.landed = true;
     this.landedBody = 'Earth';
     this.crashed = false;
@@ -46,7 +46,6 @@ export class RocketEntity {
     this.launchedAt = launchTime;
     this.maxAltitude = 0;
 
-    // Current instantaneous outputs for HUD / plume rendering
     this.currentThrust = 0;
     this.currentIsp = 0;
     this.currentDrag = 0;
@@ -55,6 +54,8 @@ export class RocketEntity {
     this.navTarget = null;
     this.orbit = computeOrbitalElements(this.pos, this.vel, launchTime);
     this.proximity = detectPlanetaryProximity(this.pos, this.vel, launchTime);
+    this.altitudeEarth = 0;
+    this.altitudeMoon = MOON.orbitRadius;
   }
 
   get wetMass() {
@@ -71,6 +72,20 @@ export class RocketEntity {
 
   get totalHeight() {
     return this.analysis.totalHeight;
+  }
+
+  toggleGear() {
+    if (!this.hasLandingGear) return false;
+    if (!this.hasProbe) {
+      this.lastControlAlert = 'NO PROBE CORE: Gear actuator locked!';
+      return false;
+    }
+    this.gearDeployed = !this.gearDeployed;
+    return this.gearDeployed;
+  }
+
+  get effectiveSafeLandingSpeed() {
+    return this.hasLandingGear && this.gearDeployed ? 28.0 : 14.0;
   }
 
   setEngineEnabled(enabled) {
@@ -135,14 +150,16 @@ export class RocketEntity {
     return this.sasEnabled;
   }
 
-  /**
-   * Computes current effective thrust (N), Isp (s), and fuel burn rate (units/s) for current altitude.
-   */
-  computePropulsion(altitudeEarth) {
-    const atmo = getAtmosphereAtAltitude(altitudeEarth);
-    this.currentPressure = atmo.pressureRatio;
+  computePropulsion(pressureRatio) {
+    this.currentPressure = pressureRatio;
 
-    if (!this.hasProbe || !this.engineOn || !this.hasEngine || this.throttle <= 0.001 || this.crashed) {
+    if (
+      !this.hasProbe ||
+      !this.engineOn ||
+      !this.hasEngine ||
+      this.throttle <= 0.001 ||
+      this.crashed
+    ) {
       return { thrust: 0, isp: 0, fuelUnitsPerSec: 0 };
     }
     if (this.fuelSystem.fuelRemaining <= 1e-9) {
@@ -151,8 +168,7 @@ export class RocketEntity {
       return { thrust: 0, isp: 0, fuelUnitsPerSec: 0 };
     }
 
-    // Interpolate SL <-> Vac thrust and Isp by atmospheric pressure ratio
-    const p = atmo.pressureRatio;
+    const p = Math.min(1, pressureRatio);
     const thrustMax =
       this.analysis.thrustVac * (1 - p) + this.analysis.thrustSL * p;
     const isp =
@@ -168,17 +184,17 @@ export class RocketEntity {
   updateTelemetry(simTime) {
     this.orbit = computeOrbitalElements(this.pos, this.vel, simTime);
     this.proximity = detectPlanetaryProximity(this.pos, this.vel, simTime);
-    const altEarth = Math.hypot(this.pos.x, this.pos.y, this.pos.z) - EARTH.radius;
-    if (altEarth > this.maxAltitude) this.maxAltitude = altEarth;
-
-    // Also compute surface altitude relative to landed/nearest body
-    const moon = getMoonState(simTime);
-    const distMoon = Math.hypot(
-      this.pos.x - moon.x,
-      this.pos.y - moon.y,
-      this.pos.z - moon.z
-    );
-    this.altitudeEarth = altEarth;
-    this.altitudeMoon = distMoon - MOON.radius;
+    const states = getAllBodyStates(simTime);
+    const e = states.Earth;
+    const m = states.Moon;
+    this.altitudeEarth =
+      Math.hypot(this.pos.x - e.x, this.pos.y - e.y, this.pos.z - e.z) -
+      EARTH.radius;
+    this.altitudeMoon =
+      Math.hypot(this.pos.x - m.x, this.pos.y - m.y, this.pos.z - m.z) -
+      MOON.radius;
+    if (this.altitudeEarth > this.maxAltitude) {
+      this.maxAltitude = this.altitudeEarth;
+    }
   }
 }

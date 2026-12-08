@@ -150,6 +150,7 @@ export class Blueprint {
     let hasProbe = false;
     let hasEngine = false;
     let hasNoseCone = false;
+    let hasLandingGear = false;
     let probeCount = 0;
     let torqueAuthority = 0;
     let gimbalTorque = 0;
@@ -183,8 +184,9 @@ export class Blueprint {
       if (d.id === 'nose_cone' && placements[0]?.uid === p.uid) {
         hasNoseCone = true;
         dragMultiplier *= d.dragFactor;
-      } else if (d.radial && d.stabilityBonus) {
-        stabilityBonus += d.stabilityBonus;
+      } else if (d.radial) {
+        if (d.stabilityBonus) stabilityBonus += d.stabilityBonus;
+        if (d.isLandingGear) hasLandingGear = true;
         dragMultiplier *= d.dragFactor;
       }
     }
@@ -238,6 +240,8 @@ export class Blueprint {
       probeCount,
       hasEngine,
       hasNoseCone,
+      hasLandingGear,
+      safeLandingSpeed: hasLandingGear ? 28.0 : 14.0,
       torqueAuthority,
       gimbalTorque,
       stabilityBonus,
@@ -268,6 +272,7 @@ export function createPresetBlueprints() {
     { partId: 'engine_main' },
   ]);
   mk1.addPart('fin_stabilizer');
+  mk1.addPart('landing_gear');
 
   const selene = new Blueprint('Selene Lunar Scout', [
     { partId: 'nose_cone' },
@@ -275,6 +280,7 @@ export function createPresetBlueprints() {
     { partId: 'fuel_tank_small' },
     { partId: 'engine_vac' },
   ]);
+  selene.addPart('landing_gear');
 
   const heavy = new Blueprint('Atlas Heavy Lifter', [
     { partId: 'nose_cone' },
@@ -284,6 +290,7 @@ export function createPresetBlueprints() {
     { partId: 'engine_main' },
   ]);
   heavy.addPart('fin_stabilizer');
+  heavy.addPart('landing_gear');
 
   const unguided = new Blueprint('Unguided Test (No Probe)', [
     { partId: 'nose_cone' },

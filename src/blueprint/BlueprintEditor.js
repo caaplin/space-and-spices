@@ -50,7 +50,8 @@ export class BlueprintEditor {
 
           <div class="bp-workspace">
             <div class="bp-schematic">
-              <div class="subhead">Blueprint Stack (Top → Bottom)</div>
+              <div class="subhead">Blueprint Schematic (Top → Bottom)</div>
+              <div id="bp-visual-diagram" class="bp-visual-diagram"></div>
               <div id="bp-stack-list" class="bp-stack-list"></div>
             </div>
             <div class="bp-preview-wrap">
@@ -227,17 +228,18 @@ export class BlueprintEditor {
       probeBanner.textContent = 'NO PROBE CORE — Rocket Will Be Uncontrollable!';
     }
 
+    // Visual Blueprint SVG Cross-Section showing every attached part
+    this._renderBlueprintDiagram(analysis);
+
     // Engineering stats
     const statsEl = this.rootEl.querySelector('#bp-stats-grid');
     statsEl.innerHTML = `
       <div class="stat-cell"><span>Height</span><strong>${analysis.totalHeight.toFixed(1)} m</strong></div>
       <div class="stat-cell"><span>Fuel</span><strong>${analysis.fuelCapacity} u</strong></div>
-      <div class="stat-cell"><span>Dry Mass</span><strong>${analysis.dryMass.toLocaleString()} kg</strong></div>
       <div class="stat-cell"><span>Wet Mass</span><strong>${analysis.wetMass.toLocaleString()} kg</strong></div>
-      <div class="stat-cell"><span>Thrust (SL)</span><strong>${(analysis.thrustSL / 1000).toFixed(1)} kN</strong></div>
-      <div class="stat-cell"><span>Thrust (Vac)</span><strong>${(analysis.thrustVac / 1000).toFixed(1)} kN</strong></div>
       <div class="stat-cell"><span>Liftoff TWR</span><strong class="${analysis.twrSL >= 1.0 ? 'good' : 'bad'}">${analysis.twrSL.toFixed(2)}</strong></div>
       <div class="stat-cell"><span>Est. Δv</span><strong>${Math.round(analysis.deltaV).toLocaleString()} m/s</strong></div>
+      <div class="stat-cell"><span>Touchdown Max</span><strong class="${analysis.hasLandingGear ? 'good' : ''}">${analysis.safeLandingSpeed} m/s</strong></div>
     `;
 
     // Warnings
@@ -251,6 +253,49 @@ export class BlueprintEditor {
 
     // Rebuild 3D preview assembly
     this.rebuild3DPreview(analysis);
+  }
+
+  _renderBlueprintDiagram(analysis) {
+    const host = this.rootEl.querySelector('#bp-visual-diagram');
+    if (!host) return;
+    if (analysis.placements.length === 0) {
+      host.innerHTML = '';
+      return;
+    }
+
+    const totalH = Math.max(4, analysis.totalHeight);
+    const scale = 110 / totalH;
+    const cx = 70;
+    const bottomY = 128;
+    const shapes = [];
+
+    for (const p of analysis.placements) {
+      const yTop = bottomY - p.yTop * scale;
+      const yBot = bottomY - p.yBottom * scale;
+      const h = Math.max(4, yBot - yTop);
+      const w = 22;
+
+      if (p.partId === 'nose_cone') {
+        shapes.push(`<polygon points="${cx},${yTop} ${cx - w / 2},${yBot} ${cx + w / 2},${yBot}" fill="#f5ede4" stroke="#f97316" stroke-width="1"/>`);
+      } else if (p.partId === 'probe_core') {
+        shapes.push(`<rect x="${cx - w / 2}" y="${yTop}" width="${w}" height="${h}" rx="2" fill="#d99b26" stroke="#fde68a" stroke-width="1"/>`);
+      } else if (p.partId === 'fuel_tank_small' || p.partId === 'fuel_tank_large') {
+        shapes.push(`<rect x="${cx - w / 2}" y="${yTop}" width="${w}" height="${h}" rx="2" fill="${p.def.color}" fill-opacity="0.85" stroke="#fed7aa" stroke-width="1"/>`);
+      } else if (p.partId === 'engine_main' || p.partId === 'engine_vac') {
+        shapes.push(`<polygon points="${cx - w * 0.42},${yTop} ${cx + w * 0.42},${yTop} ${cx + w * 0.55},${yBot} ${cx - w * 0.55},${yBot}" fill="#52525b" stroke="#fdba74" stroke-width="1"/>`);
+      } else if (p.partId === 'fin_stabilizer') {
+        shapes.push(`<polygon points="${cx - w / 2},${yTop + 2} ${cx - w / 2 - 12},${yBot} ${cx - w / 2},${yBot}" fill="#e2e8f0" stroke="#f97316" stroke-width="0.8"/>`);
+        shapes.push(`<polygon points="${cx + w / 2},${yTop + 2} ${cx + w / 2 + 12},${yBot} ${cx + w / 2},${yBot}" fill="#e2e8f0" stroke="#f97316" stroke-width="0.8"/>`);
+      } else if (p.partId === 'landing_gear') {
+        const legBot = Math.min(138, yBot + 1.8 * scale);
+        shapes.push(`<line x1="${cx - w / 2}" y1="${yBot - 2}" x2="${cx - w / 2 - 13}" y2="${legBot}" stroke="#fb923c" stroke-width="2.2"/>`);
+        shapes.push(`<line x1="${cx + w / 2}" y1="${yBot - 2}" x2="${cx + w / 2 + 13}" y2="${legBot}" stroke="#fb923c" stroke-width="2.2"/>`);
+        shapes.push(`<line x1="${cx - w / 2 - 16}" y1="${legBot}" x2="${cx - w / 2 - 10}" y2="${legBot}" stroke="#fbbf24" stroke-width="2.4"/>`);
+        shapes.push(`<line x1="${cx + w / 2 + 10}" y1="${legBot}" x2="${cx + w / 2 + 16}" y2="${legBot}" stroke="#fbbf24" stroke-width="2.4"/>`);
+      }
+    }
+
+    host.innerHTML = `<svg viewBox="0 0 140 144" class="bp-svg">${shapes.join('')}</svg>`;
   }
 
   rebuild3DPreview(analysis = this.blueprint.analyze()) {

@@ -1,6 +1,6 @@
 # AETHERIA — Three.js Space Flight Simulator (v1)
 
-A modular Three.js space flight simulator featuring a Pumpkin Spice & sunset aesthetic, Forma-built 3D GLB rocket parts, an interactive Blueprint Builder, Probe Core flight control gating, Earth + Sunset Atmosphere & Moon orbital mechanics, clickable planet navigation with dotted transfer trajectories, reentry horizon-lock camera alignment, smart fuel physics, multi-rocket entity management, and quadtree/sector spatial chunking.
+A modular Three.js space flight simulator featuring a Pumpkin Spice & sunset aesthetic, Forma-built 3D GLB rocket parts (including deployable landing gear), an interactive Blueprint Builder with visual cross-section & 3D preview, Probe Core flight control gating, a realistic-ratio solar system (**Sun**, **Venus**, **Earth**, **Moon**, **Mars**) with class-based atmospheric reentry burns, clickable planet navigation with dotted transfer trajectories, Time-Lapse Warp-to-Point, reentry horizon-lock camera alignment, landing achievements, smart fuel physics, multi-rocket entity management, and quadtree/sector spatial chunking.
 
 **Live Hosting (GitHub Pages):** `https://caaplin.github.io/space-and-spices/`
 
@@ -31,8 +31,8 @@ node tests/run_tests.mjs
 - `index.html` — Orchestrates Three.js importmap, Flight View, Orbital Map, Blueprint Builder, and HUD.
 - `styles/main.css` — Aerospace HUD, Blueprint Builder, and Orbital Map styling.
 - `models/*.forma` & `models/build_assets.sh` — Forma Pipe CAD scripts generating watertight Y-up `.glb` models.
-- `assets/*.glb` — Compiled Forma 3D models (`nose_cone.glb`, `probe_core.glb`, `fuel_tank_small.glb`, `fuel_tank_large.glb`, `engine_main.glb`, `engine_vac.glb`, `fin_stabilizer.glb`, `launchpad.glb`).
-- `src/config/constants.js` — Planetary scale constants (Earth 60 km radius, 11 km atmosphere, Moon at 360 km orbit).
+- `assets/*.glb` — Compiled Forma 3D models (`nose_cone.glb`, `probe_core.glb`, `fuel_tank_small.glb`, `fuel_tank_large.glb`, `engine_main.glb`, `engine_vac.glb`, `fin_stabilizer.glb`, `landing_gear.glb`, `launchpad.glb`).
+- `src/config/celestialBodies.js` & `constants.js` — `CelestialBody` classes (`Sun` 109× Earth, `Venus` 0.95×, `Earth` 1.0×, `Moon` 0.273×, `Mars` 0.532×) with class-driven atmospheres and reentry burn flags.
 - `src/parts/partCatalog.js` — Physical definitions (dry mass, fuel capacity, SL/Vac thrust & Isp, probe authority, drag factor).
 - `src/blueprint/Blueprint.js` & `BlueprintEditor.js` — Rocket assembly model, engineering stats (TWR, Δv, CoM, probe validation), presets, and live 3D GLB preview.
 - `src/physics/` — `FuelSystem.js` (smart tank drain modes, dynamic CoM & Moment of Inertia), `GravityField.js` (Earth+Moon N-body gravity, exponential atmosphere, and universal planetary reentry/proximity detection), `OrbitMath.js` (Keplerian elements + RK4 trajectory predictor), `Navigation.js` (clickable Earth/Moon transfer burn solver with burn point, Δv, and dotted trajectory), `PhysicsEngine.js`, `QuatMath.js`.
@@ -48,8 +48,9 @@ node tests/run_tests.mjs
 - `Q` / `E`: Roll
 - `Space`: Engine Ignition On/Off *(requires **Probe Core**)*
 - `Shift` / `Ctrl`: Throttle Up / Down (`Z` = 100%, `X` = Cutoff)
+- `G`: Deploy / Retract Landing Gear
 - `T`: Toggle SAS Attitude Damping
-- `M`: Toggle Orbital Trajectory Map (click **Moon** or **Earth** to set navigation target, burn point, Δv, and dotted transfer path)
+- `M`: Toggle Orbital Trajectory Map (click **Moon**, **Mars**, **Venus**, **Earth**, or **Sun** to navigate; hover & click any trajectory or **BURN** node to time-lapse warp there automatically)
 - `B`: Toggle Blueprint Builder
 - `[` / `]`: Switch Active Rocket Entity
 - `Scroll` or `+` / `-`: Zoom In / Out (3D camera & Orbital Map)

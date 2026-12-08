@@ -1,5 +1,5 @@
-import { EARTH, MOON } from '../config/constants.js';
-import { getMoonState } from './GravityField.js';
+import { BODY_BY_ID, EARTH, MOON, SUN } from '../config/constants.js';
+import { getAllBodyStates, getDominantBodyState } from './GravityField.js';
 import { computeOrbitalElements, predictTrajectory } from './OrbitMath.js';
 
 function wrapAngle(a) {
@@ -10,32 +10,36 @@ function wrapAngle(a) {
 }
 
 /**
- * Computes orbital transfer navigation plan to targetBodyName ('Moon' or 'Earth').
- * Returns exact burn point, countdown time, required delta-v, and dotted transfer trajectory.
+ * Computes orbital transfer navigation plan to any targetBodyId ('Moon', 'Mars', 'Venus', 'Earth', 'Sun').
+ * Returns exact burn point, countdown, required delta-v, and dotted transfer trajectory.
  */
-export function computeNavigationPlan(rocket, targetBodyName, simTime, currentTraj = null) {
-  if (!rocket || !targetBodyName) return null;
+export function computeNavigationPlan(rocket, targetBodyId, simTime, currentTraj = null) {
+  if (!rocket || !targetBodyId || !BODY_BY_ID[targetBodyId]) return null;
 
+  const targetBody = BODY_BY_ID[targetBodyId];
+  const dom = getDominantBodyState(rocket.pos.x, rocket.pos.y, rocket.pos.z, simTime);
   const orbit = rocket.orbit || computeOrbitalElements(rocket.pos, rocket.vel, simTime);
+  const statesNow = getAllBodyStates(simTime);
+
+  if (dom.body.id === targetBodyId) {
+    return {
+      target: targetBodyId,
+      status: 'ARRIVED',
+      deltaV: 0,
+      timeToBurn: 0,
+      burnPoint: null,
+      transferPoints: [],
+      transferRefBodyId: targetBodyId,
+      summary: `Inside ${targetBodyId} SOI — burn retrograde at Pe to capture/land`,
+    };
+  }
+
   const traj =
     currentTraj ||
     predictTrajectory(rocket.pos, rocket.vel, simTime, { maxSteps: 220, dt: 2.2 });
 
-  // Target = Moon (from Earth space)
-  if (targetBodyName === 'Moon') {
-    if (orbit.inMoonSOI) {
-      return {
-        target: 'Moon',
-        status: 'ARRIVED',
-        deltaV: 0,
-        timeToBurn: 0,
-        burnPoint: null,
-        transferPoints: [],
-        summary: 'Inside Moon SOI — burn retrograde at Pe to capture/land',
-      };
-    }
-
-    // If still landed or suborbital (Pe < 1000m), give launch parking-orbit guidance + preview arc
+  // Case 1: Inside Earth SOI targeting Moon
+  if (dom.body.id === 'Earth' && targetBodyId === 'Moon') {
     if (rocket.landed || orbit.periapsisAlt < 1000) {
       const rPark = EARTH.radius + 15000;
       const aTrans = 0.5 * (rPark + MOON.orbitRadius);
@@ -43,22 +47,20 @@ export function computeNavigationPlan(rocket, targetBodyName, simTime, currentTr
       const vTrans = Math.sqrt(EARTH.mu * (2 / rPark - 1 / aTrans));
       const estTLI = Math.max(0, vTrans - vCirc);
       const tTof = Math.PI * Math.sqrt((aTrans ** 3) / EARTH.mu);
-      const moonFuture = getMoonState(simTime + tTof);
-      const depAngle = moonFuture.angle - Math.PI;
 
-      const burnPoint = {
-        x: rPark * Math.cos(depAngle),
-        y: rPark * Math.sin(depAngle),
-        z: 0,
-      };
-      // Direction perpendicular to radius (CCW prograde)
-      const vx = -vTrans * Math.sin(depAngle);
-      const vy = vTrans * Math.cos(depAngle);
+      const earthNow = statesNow.Earth;
+      const moonRelAngle =
+        MOON.initialAngle + MOON.angularVelocity * (simTime + tTof) - Math.PI;
+      const bx = earthNow.x + rPark * Math.cos(moonRelAngle);
+      const by = earthNow.y + rPark * Math.sin(moonRelAngle);
+      const bvx = earthNow.vx - vTrans * Math.sin(moonRelAngle);
+      const bvy = earthNow.vy + vTrans * Math.cos(moonRelAngle);
+
       const preview = predictTrajectory(
-        burnPoint,
-        { x: vx, y: vy, z: 0 },
+        { x: bx, y: by, z: 0 },
+        { x: bvx, y: bvy, z: 0 },
         simTime,
-        { maxSteps: 140, dt: 4.0 }
+        { maxSteps: 120, dt: 4.0 }
       );
 
       return {
@@ -66,64 +68,70 @@ export function computeNavigationPlan(rocket, targetBodyName, simTime, currentTr
         status: 'ORBIT_FIRST',
         deltaV: estTLI,
         timeToBurn: null,
-        burnPoint,
+        burnPoint: {
+          x: bx,
+          y: by,
+          z: 0,
+          rx: bx - earthNow.x,
+          ry: by - earthNow.y,
+          rz: 0,
+        },
         transferPoints: preview.points,
-        summary: `Reach ~15 km orbit · TLI Δv ~${Math.round(estTLI)} m/s`,
+        transferRefBodyId: 'Earth',
+        summary: `Reach ~15 km Earth orbit · TLI Δv ~${Math.round(estTLI)} m/s`,
       };
     }
 
-    // Orbiting Earth: search trajectory points + future orbital revs for exact phase alignment
     const pts = traj.points;
     if (!pts || pts.length < 2) return null;
-
     const period = Number.isFinite(orbit.period) ? orbit.period : 900;
-    let bestCandidate = null;
+    let best = null;
     let bestErr = Infinity;
 
-    // Sample every 2nd trajectory point for speed, across up to 8 future orbital revs
-    const maxRevs = 8;
-    for (let rev = 0; rev <= maxRevs; rev++) {
+    for (let rev = 0; rev <= 8; rev++) {
       const revOffset = rev * period;
       for (let i = 0; i < pts.length; i += 2) {
         const p = pts[i];
-        const r1 = Math.hypot(p.x, p.y, p.z);
+        const r1 = Math.hypot(p.rx, p.ry, p.rz);
         if (r1 < EARTH.radius + 2000) continue;
 
         const aTrans = 0.5 * (r1 + MOON.orbitRadius);
         const tTof = Math.PI * Math.sqrt((aTrans ** 3) / EARTH.mu);
         const tBurn = p.t + revOffset;
-        const moonAtArrival = getMoonState(tBurn + tTof);
-        const idealDepAngle = moonAtArrival.angle - Math.PI;
-        const rocketAngle = Math.atan2(p.y, p.x);
-        const err = Math.abs(wrapAngle(rocketAngle - idealDepAngle));
-
+        const moonAtArrAngle = MOON.initialAngle + MOON.angularVelocity * (tBurn + tTof);
+        const idealDep = moonAtArrAngle - Math.PI;
+        const rocketAng = Math.atan2(p.ry, p.rx);
+        const err = Math.abs(wrapAngle(rocketAng - idealDep));
         if (err < bestErr) {
           bestErr = err;
-          bestCandidate = { p, r1, aTrans, tBurn, err };
+          best = { p, r1, aTrans, tBurn };
         }
       }
       if (bestErr < 0.06) break;
     }
 
-    if (!bestCandidate) return null;
+    if (!best) return null;
+    const { p, r1, aTrans, tBurn } = best;
+    const stBurn = getAllBodyStates(tBurn).Earth;
+    // Reconstruct world position at tBurn by rotating relative offset to Earth at tBurn
+    const bx = stBurn.x + p.rx;
+    const by = stBurn.y + p.ry;
+    const bz = stBurn.z + p.rz;
 
-    const { p, r1, aTrans, tBurn } = bestCandidate;
-    const vCur = Math.hypot(p.vx, p.vy, p.vz);
+    const stP = getAllBodyStates(p.t).Earth;
+    const rvx = p.vx - stP.vx;
+    const rvy = p.vy - stP.vy;
+    const rvz = p.vz - stP.vz;
+    const vCur = Math.hypot(rvx, rvy, rvz);
     const vTrans = Math.sqrt(EARTH.mu * (2 / r1 - 1 / aTrans));
     const deltaV = Math.max(0, vTrans - vCur);
-
     const scale = vCur > 1e-3 ? vTrans / vCur : 1;
-    const burnVel = {
-      x: p.vx * scale,
-      y: p.vy * scale,
-      z: p.vz * scale,
-    };
 
     const transfer = predictTrajectory(
-      { x: p.x, y: p.y, z: p.z },
-      burnVel,
+      { x: bx, y: by, z: bz },
+      { x: stBurn.vx + rvx * scale, y: stBurn.vy + rvy * scale, z: stBurn.vz + rvz * scale },
       tBurn,
-      { maxSteps: 170, dt: 4.0 }
+      { maxSteps: 160, dt: 4.5 }
     );
 
     const timeToBurn = Math.max(0, tBurn - simTime);
@@ -132,11 +140,9 @@ export function computeNavigationPlan(rocket, targetBodyName, simTime, currentTr
       status: timeToBurn < 12 ? 'BURN_NOW' : 'MANEUVER_PLANNED',
       deltaV,
       timeToBurn,
-      burnPoint: { x: p.x, y: p.y, z: p.z, t: tBurn },
-      burnDirection: vCur > 1e-3
-        ? { x: p.vx / vCur, y: p.vy / vCur, z: p.vz / vCur }
-        : { x: 1, y: 0, z: 0 },
+      burnPoint: { x: bx, y: by, z: bz, rx: p.rx, ry: p.ry, rz: p.rz, t: tBurn },
       transferPoints: transfer.points,
+      transferRefBodyId: 'Earth',
       summary:
         timeToBurn < 12
           ? `BURN PROGRADE NOW · Δv ${Math.round(deltaV)} m/s`
@@ -144,48 +150,45 @@ export function computeNavigationPlan(rocket, targetBodyName, simTime, currentTr
     };
   }
 
-  // Target = Earth (from Moon space or Earth orbit reentry)
-  if (targetBodyName === 'Earth') {
-    if (!orbit.inMoonSOI) {
-      // Already in Earth space: compute retrograde deorbit burn at Apoapsis/current point
-      const pts = traj.points;
-      const refPt = traj.apoapsis
-        ? pts.reduce((best, cur) =>
-            Math.hypot(cur.x - traj.apoapsis.x, cur.y - traj.apoapsis.y) <
-            Math.hypot(best.x - traj.apoapsis.x, best.y - traj.apoapsis.y)
-              ? cur
-              : best
-          , pts[0])
-        : pts[0];
+  // Case 2: Inside Planet/Moon SOI targeting an Interplanetary Body (Mars, Venus, Sun, Earth)
+  if (dom.body.id !== 'Sun') {
+    const parentBody = dom.body.id === 'Moon' ? EARTH : dom.body;
+    const rStartSun = parentBody.orbitRadius;
+    const rEndSun = targetBody.id === 'Sun' ? SUN.radius * 0.9 : targetBody.orbitRadius;
+    const aInter = 0.5 * (rStartSun + rEndSun);
+    const vDepSun = Math.sqrt(SUN.mu * (2 / rStartSun - 1 / aInter));
+    const vInfReq = Math.abs(vDepSun - parentBody.orbitalSpeed);
+    const goingOutward = rEndSun > rStartSun;
 
-      if (!refPt) return null;
-      const r1 = Math.hypot(refPt.x, refPt.y, refPt.z);
-      const rTargetPe = EARTH.radius + 3000; // deep inside sunset atmosphere for reentry
-      const aDeorbit = 0.5 * (r1 + rTargetPe);
-      const vCur = Math.hypot(refPt.vx, refPt.vy, refPt.vz);
-      const vReq = Math.sqrt(Math.max(0, EARTH.mu * (2 / r1 - 1 / aDeorbit)));
-      const deltaV = Math.max(0, vCur - vReq);
-      const scale = vCur > 1e-3 ? vReq / vCur : 0;
+    if (rocket.landed || orbit.periapsisAlt < 800) {
+      const rPark = dom.body.radius + 15000;
+      const vCirc = Math.sqrt(dom.body.mu / rPark);
+      const vEsc = Math.sqrt((2 * dom.body.mu) / rPark + vInfReq * vInfReq);
+      const estDV = Math.max(0, vEsc - vCirc);
 
-      const transfer = predictTrajectory(
-        { x: refPt.x, y: refPt.y, z: refPt.z },
-        { x: refPt.vx * scale, y: refPt.vy * scale, z: refPt.vz * scale },
-        refPt.t,
-        { maxSteps: 140, dt: 2.5 }
+      // Show heliocentric preview transfer arc from current planet to target
+      const stParent = statesNow[parentBody.id];
+      const scale = parentBody.orbitalSpeed > 1 ? vDepSun / parentBody.orbitalSpeed : 1;
+      const preview = predictTrajectory(
+        { x: stParent.x, y: stParent.y, z: 0 },
+        { x: stParent.vx * scale, y: stParent.vy * scale, z: 0 },
+        simTime,
+        { maxSteps: 160, fixedDt: 780, forceSunFrame: true }
       );
-      const timeToBurn = Math.max(0, refPt.t - simTime);
+
       return {
-        target: 'Earth',
-        status: timeToBurn < 12 ? 'BURN_NOW' : 'MANEUVER_PLANNED',
-        deltaV,
-        timeToBurn,
-        burnPoint: { x: refPt.x, y: refPt.y, z: refPt.z, t: refPt.t },
-        transferPoints: transfer.points,
-        summary: `Deorbit Burn in ${Math.round(timeToBurn)}s · Δv ${Math.round(deltaV)} m/s`,
+        target: targetBodyId,
+        status: 'ORBIT_FIRST',
+        deltaV: estDV,
+        timeToBurn: null,
+        burnPoint: null,
+        transferPoints: preview.points,
+        transferRefBodyId: 'Sun',
+        summary: `Reach ${dom.body.name} orbit · Escape Δv ~${Math.round(estDV)} m/s`,
       };
     }
 
-    // Inside Moon SOI: find point on lunar trajectory whose prograde velocity aligns opposite to Moon's Earth-orbit velocity
+    // Orbiting planet/moon: find ejection burn aligned with +parentVel (outward) or -parentVel (inward)
     const pts = traj.points;
     if (!pts || pts.length < 2) return null;
 
@@ -193,66 +196,118 @@ export function computeNavigationPlan(rocket, targetBodyName, simTime, currentTr
     let bestAlign = -Infinity;
     for (let i = 0; i < pts.length; i += 2) {
       const p = pts[i];
-      const m = getMoonState(p.t);
-      const rvx = p.vx - m.vx;
-      const rvy = p.vy - m.vy;
-      const rvz = p.vz - m.vz;
-      const rvMag = Math.hypot(rvx, rvy, rvz);
-      const mMag = Math.hypot(m.vx, m.vy, m.vz);
-      if (rvMag < 1 || mMag < 1) continue;
-      // Dot with -moonVel (retrograde relative to Earth so trajectory drops back to Earth)
-      const align = -(rvx * m.vx + rvy * m.vy + rvz * m.vz) / (rvMag * mMag);
+      const stDom = getAllBodyStates(p.t)[dom.body.id];
+      const rvx = p.vx - stDom.vx;
+      const rvy = p.vy - stDom.vy;
+      const rvMag = Math.hypot(rvx, rvy);
+      const pMag = Math.hypot(stDom.vx, stDom.vy);
+      if (rvMag < 1 || pMag < 1) continue;
+      const dot = (rvx * stDom.vx + rvy * stDom.vy) / (rvMag * pMag);
+      const align = goingOutward ? dot : -dot;
       if (align > bestAlign) {
         bestAlign = align;
         bestPt = p;
       }
     }
 
-    const m = getMoonState(bestPt.t);
-    const rx = bestPt.x - m.x;
-    const ry = bestPt.y - m.y;
-    const rz = bestPt.z - m.z;
-    const rMoon = Math.hypot(rx, ry, rz);
-    const rvx = bestPt.vx - m.vx;
-    const rvy = bestPt.vy - m.vy;
-    const rvz = bestPt.vz - m.vz;
-    const vCurMoon = Math.hypot(rvx, rvy, rvz);
-
-    // Hyperbolic excess speed v_inf needed to drop Earth periapsis from MOON.orbitRadius to Earth atmosphere
-    const aRet = 0.5 * (MOON.orbitRadius + EARTH.radius + 4000);
-    const vTransAtMoon = Math.sqrt(EARTH.mu * (2 / MOON.orbitRadius - 1 / aRet));
-    const vInfReq = Math.max(40, MOON.orbitalSpeed - vTransAtMoon);
-    const vBurnMoon = Math.sqrt(vInfReq * vInfReq + (2 * MOON.mu) / Math.max(rMoon, MOON.radius + 500));
-    const deltaV = Math.max(0, vBurnMoon - vCurMoon);
-
-    const scale = vCurMoon > 1e-3 ? vBurnMoon / vCurMoon : 1;
-    const burnVel = {
-      x: m.vx + rvx * scale,
-      y: m.vy + rvy * scale,
-      z: m.vz + rvz * scale,
-    };
+    const stBurn = getAllBodyStates(bestPt.t)[dom.body.id];
+    const rLocal = Math.hypot(bestPt.rx, bestPt.ry, bestPt.rz);
+    const rvx = bestPt.vx - stBurn.vx;
+    const rvy = bestPt.vy - stBurn.vy;
+    const rvz = bestPt.vz - stBurn.vz;
+    const vCur = Math.hypot(rvx, rvy, rvz);
+    const vBurnReq = Math.sqrt(vInfReq * vInfReq + (2 * dom.body.mu) / Math.max(rLocal, dom.body.radius + 500));
+    const deltaV = Math.max(0, vBurnReq - vCur);
+    const scale = vCur > 1e-3 ? vBurnReq / vCur : 1;
 
     const transfer = predictTrajectory(
       { x: bestPt.x, y: bestPt.y, z: bestPt.z },
-      burnVel,
+      { x: stBurn.vx + rvx * scale, y: stBurn.vy + rvy * scale, z: stBurn.vz + rvz * scale },
       bestPt.t,
-      { maxSteps: 180, dt: 4.0 }
+      { maxSteps: 165, fixedDt: 780, forceSunFrame: true }
     );
     const timeToBurn = Math.max(0, bestPt.t - simTime);
 
     return {
-      target: 'Earth',
+      target: targetBodyId,
       status: timeToBurn < 12 ? 'BURN_NOW' : 'MANEUVER_PLANNED',
       deltaV,
       timeToBurn,
-      burnPoint: { x: bestPt.x, y: bestPt.y, z: bestPt.z, t: bestPt.t },
+      burnPoint: {
+        x: bestPt.x,
+        y: bestPt.y,
+        z: bestPt.z,
+        rx: bestPt.rx,
+        ry: bestPt.ry,
+        rz: bestPt.rz,
+        t: bestPt.t,
+      },
       transferPoints: transfer.points,
+      transferRefBodyId: 'Sun',
       summary:
         timeToBurn < 12
-          ? `RETURN BURN NOW · Δv ${Math.round(deltaV)} m/s`
-          : `Earth Return in ${Math.round(timeToBurn)}s · Δv ${Math.round(deltaV)} m/s`,
+          ? `BURN ESCAPE NOW · Δv ${Math.round(deltaV)} m/s`
+          : `Escape Burn in ${Math.round(timeToBurn)}s · Δv ${Math.round(deltaV)} m/s`,
     };
   }
 
-  return null;
+  // Case 3: Heliocentric (Sun SOI) targeting Venus, Earth, Mars, or Sun
+  const pts = traj.points;
+  if (!pts || pts.length < 2) return null;
+
+  const rTarget = targetBody.id === 'Sun' ? SUN.radius * 0.9 : targetBody.orbitRadius;
+  let best = null;
+  let bestErr = Infinity;
+
+  for (let i = 0; i < pts.length; i += 2) {
+    const p = pts[i];
+    const r1 = Math.hypot(p.x, p.y, p.z);
+    const aTrans = 0.5 * (r1 + rTarget);
+    const tTof = Math.PI * Math.sqrt((aTrans ** 3) / SUN.mu);
+    if (targetBody.id === 'Sun') {
+      // Drop periapsis at Apoapsis (largest r1)
+      const err = -r1;
+      if (err < bestErr) {
+        bestErr = err;
+        best = { p, r1, aTrans };
+      }
+    } else {
+      const targetAngle = targetBody.initialAngle + targetBody.angularVelocity * (p.t + tTof);
+      const idealDep = targetAngle - Math.PI;
+      const err = Math.abs(wrapAngle(Math.atan2(p.y, p.x) - idealDep));
+      if (err < bestErr) {
+        bestErr = err;
+        best = { p, r1, aTrans };
+      }
+    }
+  }
+
+  if (!best) return null;
+  const { p, r1, aTrans } = best;
+  const vCur = Math.hypot(p.vx, p.vy, p.vz);
+  const vTrans = Math.sqrt(Math.max(0, SUN.mu * (2 / r1 - 1 / aTrans)));
+  const deltaV = Math.abs(vTrans - vCur);
+  const scale = vCur > 1e-3 ? vTrans / vCur : 1;
+
+  const transfer = predictTrajectory(
+    { x: p.x, y: p.y, z: p.z },
+    { x: p.vx * scale, y: p.vy * scale, z: p.vz * scale },
+    p.t,
+    { maxSteps: 165, fixedDt: 780, forceSunFrame: true }
+  );
+  const timeToBurn = Math.max(0, p.t - simTime);
+
+  return {
+    target: targetBodyId,
+    status: timeToBurn < 20 ? 'BURN_NOW' : 'MANEUVER_PLANNED',
+    deltaV,
+    timeToBurn,
+    burnPoint: { x: p.x, y: p.y, z: p.z, rx: p.x, ry: p.y, rz: p.z, t: p.t },
+    transferPoints: transfer.points,
+    transferRefBodyId: 'Sun',
+    summary:
+      timeToBurn < 20
+        ? `BURN NOW · Δv ${Math.round(deltaV)} m/s`
+        : `Transfer in ${Math.round(timeToBurn)}s · Δv ${Math.round(deltaV)} m/s`,
+  };
 }

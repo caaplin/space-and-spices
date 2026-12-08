@@ -1,8 +1,10 @@
 import { EARTH } from '../config/constants.js';
+import { ACHIEVEMENT_DEFS } from '../entities/EntityManager.js';
 import { computeNavigationPlan } from '../physics/Navigation.js';
 
 function fmtDist(m) {
   if (!Number.isFinite(m)) return 'ESC';
+  if (Math.abs(m) >= 1000000) return `${(m / 1000000).toFixed(2)} Mm`;
   if (Math.abs(m) >= 1000) return `${(m / 1000).toFixed(1)} km`;
   return `${Math.round(m)} m`;
 }
@@ -22,6 +24,7 @@ export class HudController {
     this.onModeChange = onModeChange;
     this._lastNavCheck = -1;
     this._cachedNav = null;
+    this._toastTimer = null;
 
     this.els = {
       modeBtns: document.querySelectorAll('[data-mode-btn]'),
@@ -33,6 +36,14 @@ export class HudController {
       entityCount: document.getElementById('hud-entity-count'),
       fuelList: document.getElementById('hud-fuel-list'),
       drainMode: document.getElementById('hud-drain-mode'),
+      achList: document.getElementById('hud-ach-list'),
+      achCount: document.getElementById('hud-ach-count'),
+      achToast: document.getElementById('hud-achievement-toast'),
+      achToastTitle: document.getElementById('ach-toast-title'),
+      achToastDesc: document.getElementById('ach-toast-desc'),
+      warpPill: document.getElementById('hud-warp-pill'),
+      warpText: document.getElementById('hud-warp-text'),
+      cancelWarpBtn: document.getElementById('hud-cancel-warp'),
       navPill: document.getElementById('hud-nav-pill'),
       reentryPill: document.getElementById('hud-reentry-pill'),
       alertBanner: document.getElementById('hud-alert-banner'),
@@ -41,6 +52,7 @@ export class HudController {
       teleFuel: document.getElementById('tele-fuel'),
       teleOrbit: document.getElementById('tele-orbit'),
       engineBtn: document.getElementById('ctrl-engine-btn'),
+      gearBtn: document.getElementById('ctrl-gear-btn'),
       throttleSlider: document.getElementById('ctrl-throttle'),
       throttleVal: document.getElementById('ctrl-throttle-val'),
       zoomInBtn: document.getElementById('cam-zoom-in'),
@@ -61,7 +73,9 @@ export class HudController {
 
     this._bindEvents();
     this.entityManager.onChange(() => this.renderEntityList());
+    this.entityManager.onAchievement((def) => this.showAchievementToast(def));
     this.renderEntityList();
+    this.renderAchievements();
   }
 
   _bindEvents() {
@@ -73,9 +87,15 @@ export class HudController {
 
     this.els.warpBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
+        this.physics.clearWarpTarget();
         this.physics.setTimeWarp(Number(btn.dataset.warp));
         this._syncWarpButtons();
       });
+    });
+
+    this.els.cancelWarpBtn.addEventListener('click', () => {
+      this.physics.clearWarpTarget();
+      this._syncWarpButtons();
     });
 
     this.els.vesselsBtn.addEventListener('click', () => {
@@ -94,6 +114,11 @@ export class HudController {
     this.els.engineBtn.addEventListener('click', () => {
       const active = this.entityManager.getActive();
       if (active) active.toggleEngine();
+    });
+
+    this.els.gearBtn.addEventListener('click', () => {
+      const active = this.entityManager.getActive();
+      if (active) active.toggleGear();
     });
 
     this.els.throttleSlider.addEventListener('input', (e) => {
@@ -124,13 +149,42 @@ export class HudController {
     });
   }
 
+  showAchievementToast(def) {
+    if (!def) return;
+    this.els.achToastTitle.textContent = `ACHIEVEMENT UNLOCKED: ${def.title.toUpperCase()}`;
+    this.els.achToastDesc.textContent = def.desc;
+    this.els.achToast.classList.remove('hidden');
+    this.renderAchievements();
+
+    if (this._toastTimer) clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => {
+      this.els.achToast.classList.add('hidden');
+    }, 5500);
+  }
+
+  renderAchievements() {
+    const defs = Object.values(ACHIEVEMENT_DEFS);
+    const unlocked = this.entityManager.achievements;
+    this.els.achCount.textContent = `${unlocked.size}/${defs.length}`;
+    this.els.achList.innerHTML = defs
+      .map((d) => {
+        const ok = unlocked.has(d.id);
+        return `
+        <div class="ach-row ${ok ? 'unlocked' : ''}">
+          <span>${d.title}</span>
+          <span>${ok ? 'UNLOCKED' : d.body}</span>
+        </div>`;
+      })
+      .join('');
+  }
+
   syncMapNavUI() {
     const active = this.entityManager.getActive();
     const target = active?.navTarget;
     this.els.mapClearNav.classList.toggle('hidden', !target);
     this.els.mapNavHint.textContent = target
-      ? `Target: ${target} · Follow dotted path at BURN node`
-      : 'Click Moon or Earth to navigate';
+      ? `Nav: ${target} · Click trajectory or BURN node to warp`
+      : 'Click planet to navigate · Click trajectory/burn to warp';
   }
 
   _syncWarpButtons() {
@@ -167,8 +221,8 @@ export class HudController {
         ? 'CRASHED'
         : ent.landed
         ? `ON ${ent.landedBody?.toUpperCase() || 'EARTH'}`
-        : ent.orbit?.inMoonSOI
-        ? 'MOON SOI'
+        : ent.orbit?.referenceBody !== 'Earth'
+        ? ent.orbit?.referenceBody?.toUpperCase() || 'SPACE'
         : (ent.altitudeEarth || 0) > EARTH.atmosphereHeight
         ? 'ORBIT'
         : 'ASCENT';
@@ -179,7 +233,7 @@ export class HudController {
             <span class="dot ${ent.hasProbe ? 'ok' : 'err'}"></span>
             <span>${ent.name}</span>
           </div>
-          <div class="entity-sub">${stateTag} · ${fuelPct}% fuel · ${fmtDist(ent.altitudeEarth || 0)}</div>
+          <div class="entity-sub">${stateTag} · ${fuelPct}% fuel · ${fmtDist(ent.orbit?.altitude ?? 0)}</div>
         </div>
         <button class="icon-btn danger" title="Recover">✕</button>
       `;
@@ -203,11 +257,20 @@ export class HudController {
     const mins = String(Math.floor(t / 60)).padStart(2, '0');
     const secs = String(t % 60).padStart(2, '0');
     this.els.simClock.textContent = `T+${mins}:${secs}`;
+    this._syncWarpButtons();
+
+    // Auto-Warp status pill
+    if (this.physics.warpTarget) {
+      const rem = Math.max(0, Math.round(this.physics.warpTarget.targetTime - this.physics.simTime));
+      this.els.warpPill.classList.remove('hidden');
+      this.els.warpText.textContent = `WARPING TO ${this.physics.warpTarget.label} · ${this.physics.timeWarp}x · ${rem}s`;
+    } else {
+      this.els.warpPill.classList.add('hidden');
+    }
 
     const ent = this.entityManager.getActive();
     if (!ent) return;
 
-    // Alert banner (only shown on missing probe / crash / error)
     if (ent.lastControlAlert) {
       this.els.alertBanner.textContent = ent.lastControlAlert;
       this.els.alertBanner.classList.add('visible');
@@ -218,15 +281,15 @@ export class HudController {
       this.els.alertBanner.classList.remove('visible');
     }
 
-    // Reentry pill (only during reentry / lunar landing descent)
+    // Class-based atmospheric reentry burn pill (or airless descent warning)
     const isReentry = Boolean(ent.proximity?.isReentry && !ent.landed && !ent.crashed);
     this.els.reentryPill.classList.toggle('hidden', !isReentry);
     if (isReentry) {
-      this.els.reentryPill.textContent =
-        ent.proximity.bodyName === 'Moon' ? 'LUNAR DESCENT' : 'REENTRY';
+      this.els.reentryPill.textContent = ent.proximity.hasReentryBurn
+        ? `REENTRY BURN · ${ent.proximity.bodyName.toUpperCase()}`
+        : `DESCENT · ${ent.proximity.bodyName.toUpperCase()}`;
     }
 
-    // Navigation guidance pill (only when a target planet is selected)
     if (ent.navTarget) {
       if (realTimeSec - this._lastNavCheck > 0.25) {
         this._lastNavCheck = realTimeSec;
@@ -250,8 +313,7 @@ export class HudController {
       this.els.navPill.classList.add('hidden');
     }
 
-    // Minimal Bottom Telemetry Strip: ALT, SPEED, FUEL %, ORBIT (Ap / Pe)
-    const alt = ent.orbit?.inMoonSOI ? ent.altitudeMoon : ent.altitudeEarth || 0;
+    const alt = ent.orbit ? ent.orbit.altitude : ent.altitudeEarth || 0;
     const speed = ent.orbit ? ent.orbit.speed : 0;
     const fuelPct =
       ent.fuelSystem.totalFuelMax > 0
@@ -264,27 +326,32 @@ export class HudController {
     if (ent.landed) {
       this.els.teleOrbit.textContent = `ON ${ent.landedBody?.toUpperCase() || 'PAD'}`;
     } else if (ent.orbit?.isEscape) {
-      this.els.teleOrbit.textContent = `ESC (${fmtDist(ent.orbit.periapsisAlt)} Pe)`;
+      this.els.teleOrbit.textContent = `ESC (${ent.orbit.referenceBody})`;
     } else {
       this.els.teleOrbit.textContent = `${fmtDist(ent.orbit?.apoapsisAlt ?? 0)} / ${fmtDist(ent.orbit?.periapsisAlt ?? 0)}`;
     }
 
-    // Engine & Throttle
     this.els.engineBtn.textContent = ent.engineOn ? 'CUTOFF' : 'IGNITE';
     this.els.engineBtn.classList.toggle('firing', ent.engineOn);
     this.els.engineBtn.disabled = !ent.hasProbe || ent.crashed;
+
+    // Landing Gear button shown when vessel has landing gear
+    this.els.gearBtn.classList.toggle('hidden', !ent.hasLandingGear);
+    if (ent.hasLandingGear) {
+      this.els.gearBtn.textContent = ent.gearDeployed ? 'GEAR: DN' : 'GEAR: UP';
+      this.els.gearBtn.classList.toggle('deployed', ent.gearDeployed);
+      this.els.gearBtn.disabled = !ent.hasProbe;
+    }
 
     const thrPct = Math.round(ent.throttle * 100);
     this.els.throttleSlider.value = String(thrPct);
     this.els.throttleSlider.disabled = !ent.hasProbe;
     this.els.throttleVal.textContent = `${thrPct}%`;
 
-    // WASD indicator
     for (const [k, el] of Object.entries(this.els.wasdKeys)) {
       if (el) el.classList.toggle('pressed', Boolean(activeKeys[k]) && ent.hasProbe);
     }
 
-    // Populate tank bars only when drawer is open
     if (!this.els.vesselsDrawer.classList.contains('hidden')) {
       this.els.drainMode.value = ent.fuelSystem.drainMode;
       const tanks = [...ent.fuelSystem.getTankStates()].reverse();

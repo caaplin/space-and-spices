@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { EARTH } from '../config/constants.js';
-import { getAtmosphereAtAltitude } from '../physics/GravityField.js';
+import { CELESTIAL_BODIES, EARTH } from '../config/constants.js';
+import { getEarthState } from '../physics/GravityField.js';
 import { CelestialBodiesRenderer } from '../world/CelestialBodies.js';
 import { RocketMeshBuilder } from './RocketMeshBuilder.js';
 
@@ -15,7 +15,7 @@ export class SceneRenderer {
       52,
       container.clientWidth / Math.max(1, container.clientHeight),
       0.5,
-      3500000
+      60000000
     );
 
     this.renderer = new THREE.WebGLRenderer({
@@ -222,9 +222,10 @@ export class SceneRenderer {
 
   render(simTime, realTimeSec) {
     const active = this.entityManager.getActive();
-    let targetX = 0;
-    let targetY = EARTH.radius + 6;
-    let targetZ = 0;
+    const earth = getEarthState(simTime);
+    let targetX = earth.x;
+    let targetY = earth.y + EARTH.radius + 6;
+    let targetZ = earth.z;
 
     if (active) {
       const comOffset = active.comY || active.totalHeight * 0.5;
@@ -269,12 +270,25 @@ export class SceneRenderer {
       z: this.floatingOrigin.z + this._camLocal.z,
     };
 
-    const camAlt = Math.max(
-      0,
-      Math.hypot(worldCamPos.x, worldCamPos.y, worldCamPos.z) - EARTH.radius
-    );
-    const atmo = getAtmosphereAtAltitude(camAlt);
-    const p = atmo.pressureRatio;
+    // Determine nearest body atmosphere for sky dome & clear color
+    let skyInfo = { pressureRatio: 0, localUp: { x: 0, y: 1, z: 0 }, atmosphere: null };
+    const prox = active?.proximity;
+    if (prox && prox.body.hasAtmosphere) {
+      const camDx = worldCamPos.x - prox.bodyCenter.x;
+      const camDy = worldCamPos.y - prox.bodyCenter.y;
+      const camDz = worldCamPos.z - prox.bodyCenter.z;
+      const camDist = Math.hypot(camDx, camDy, camDz);
+      const camAlt = Math.max(0, camDist - prox.body.radius);
+      const atmo = prox.body.getAtmosphereAtAltitude(camAlt);
+      const inv = camDist > 1 ? 1 / camDist : 1;
+      skyInfo = {
+        pressureRatio: atmo.pressureRatio,
+        localUp: { x: camDx * inv, y: camDy * inv, z: camDz * inv },
+        atmosphere: prox.body.atmosphere,
+      };
+    }
+
+    const p = skyInfo.pressureRatio;
     if (p > 0.35) {
       const t = (p - 0.35) / 0.65;
       this._bgColor.copy(this._skyColorMid).lerp(this._skyColorDay, t);
@@ -287,7 +301,7 @@ export class SceneRenderer {
     this.sunLight.position.set(150, 50, 120);
     this.sunLight.target.position.set(0, 0, 0);
 
-    this.celestial.update(worldCamPos, this.floatingOrigin, simTime, p);
+    this.celestial.update(worldCamPos, this.floatingOrigin, simTime, skyInfo);
     this._syncRocketVisuals(realTimeSec);
 
     this.renderer.render(this.scene, this.camera);

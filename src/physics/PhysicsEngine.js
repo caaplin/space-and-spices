@@ -1,8 +1,12 @@
-import { EARTH, MOON } from '../config/constants.js';
 import {
-  getAtmosphereAtAltitude,
+  CELESTIAL_BODIES,
+  EARTH,
+  LAUNCHPAD_HEIGHT,
+} from '../config/constants.js';
+import {
+  getAllBodyStates,
+  getBodyState,
   getGravityAcceleration,
-  getMoonState,
 } from './GravityField.js';
 import {
   quatFromAxisAngle,
@@ -11,38 +15,71 @@ import {
   rotateVecByQuat,
 } from './QuatMath.js';
 
-const CROSS_SECTION_AREA = Math.PI * 1.0 * 1.0; // 3.14 m^2 frontal area
+const CROSS_SECTION_AREA = Math.PI * 1.0 * 1.0;
 const BASE_CD = 0.42;
-const SAFE_LANDING_SPEED = 18.0; // m/s
 
 export class PhysicsEngine {
   constructor(entityManager) {
     this.entityManager = entityManager;
     this.simTime = 0;
     this.timeWarp = 1;
+    this.warpTarget = null; // { targetTime, label, x, y, z }
   }
 
   setTimeWarp(warp) {
     this.timeWarp = Math.max(1, warp);
   }
 
+  setWarpTarget(target) {
+    if (!target || target.targetTime <= this.simTime + 0.5) {
+      this.warpTarget = null;
+      return false;
+    }
+    this.warpTarget = { ...target };
+    return true;
+  }
+
+  clearWarpTarget() {
+    if (this.warpTarget) {
+      this.warpTarget = null;
+      this.timeWarp = 1;
+    }
+  }
+
+  _updateAutoWarp(realDt) {
+    if (!this.warpTarget) return realDt * this.timeWarp;
+    const rem = this.warpTarget.targetTime - this.simTime;
+    if (rem <= 0.5) {
+      this.warpTarget = null;
+      this.timeWarp = 1;
+      return 0;
+    }
+    // Distance/time-adaptive warp rate: 1000x -> 100x -> 25x -> 10x -> 5x
+    if (rem > 600) this.timeWarp = 1000;
+    else if (rem > 120) this.timeWarp = 100;
+    else if (rem > 20) this.timeWarp = 25;
+    else if (rem > 4) this.timeWarp = 10;
+    else this.timeWarp = 5;
+
+    return Math.min(rem, realDt * this.timeWarp);
+  }
+
   step(realDt) {
     const clampedRealDt = Math.min(realDt, 0.05);
-    const totalSimDt = clampedRealDt * this.timeWarp;
+    const totalSimDt = this._updateAutoWarp(clampedRealDt);
     if (totalSimDt <= 0) return;
 
     const entities = this.entityManager.getAll();
-    // Choose substep size based on whether any entity is thrusting or in atmosphere
     let needsFineStep = false;
     for (const ent of entities) {
-      if (ent.engineOn || (ent.altitudeEarth !== undefined && ent.altitudeEarth < EARTH.atmosphereHeight)) {
+      if (ent.engineOn || ent.proximity?.surfaceMode) {
         needsFineStep = true;
         break;
       }
     }
 
-    const maxSubDt = needsFineStep ? 0.04 : 0.25;
-    const steps = Math.max(1, Math.min(120, Math.ceil(totalSimDt / maxSubDt)));
+    const maxSubDt = needsFineStep ? 0.05 : Math.max(0.25, totalSimDt / 80);
+    const steps = Math.max(1, Math.min(160, Math.ceil(totalSimDt / maxSubDt)));
     const dt = totalSimDt / steps;
 
     for (let s = 0; s < steps; s++) {
@@ -55,14 +92,23 @@ export class PhysicsEngine {
     for (const ent of entities) {
       ent.updateTelemetry(this.simTime);
     }
+
+    if (this.warpTarget && this.simTime >= this.warpTarget.targetTime - 0.5) {
+      this.warpTarget = null;
+      this.timeWarp = 1;
+    }
   }
 
-  _getEarthSurfaceRadius(x, y, z) {
-    // Launchpad deck covers radius ~12m around (0, EARTH.radius, 0)
-    if (y > 0 && Math.abs(x) < 12 && Math.abs(z) < 12) {
-      return EARTH.radius + EARTH.launchpadHeight;
+  _getSurfaceRadiusForBody(body, relX, relY, relZ) {
+    if (
+      body.id === 'Earth' &&
+      relY > 0 &&
+      Math.abs(relX) < 12 &&
+      Math.abs(relZ) < 12
+    ) {
+      return EARTH.radius + LAUNCHPAD_HEIGHT;
     }
-    return EARTH.radius;
+    return body.radius;
   }
 
   _stepEntity(ent, dt, t) {
@@ -72,11 +118,31 @@ export class PhysicsEngine {
       return;
     }
 
-    const rE = Math.hypot(ent.pos.x, ent.pos.y, ent.pos.z);
-    const altEarth = rE - EARTH.radius;
+    // Cancel auto-warp if user ignites engines
+    if (ent.engineOn && this.warpTarget) {
+      this.clearWarpTarget();
+    }
+
+    const states = getAllBodyStates(t);
+    const statesNext = getAllBodyStates(t + dt);
+
+    // Find nearest body for atmospheric drag/pressure
+    let nearestSt = states.Earth;
+    let nearestAlt = Infinity;
+    for (const body of CELESTIAL_BODIES) {
+      const st = states[body.id];
+      const d = Math.hypot(ent.pos.x - st.x, ent.pos.y - st.y, ent.pos.z - st.z);
+      const alt = d - body.radius;
+      if (alt < nearestAlt) {
+        nearestAlt = alt;
+        nearestSt = st;
+      }
+    }
+
+    const atmo = nearestSt.body.getAtmosphereAtAltitude(nearestAlt);
 
     // 1. Propulsion & Smart Fuel Depletion
-    const prop = ent.computePropulsion(altEarth);
+    const prop = ent.computePropulsion(atmo.pressureRatio);
     let actualThrust = prop.thrust;
 
     if (actualThrust > 0 && prop.fuelUnitsPerSec > 0) {
@@ -92,11 +158,10 @@ export class PhysicsEngine {
     ent.currentIsp = prop.isp;
 
     const mass = Math.max(ent.wetMass, 10);
-
-    // 2. Orientation & Attitude Dynamics (Probe required for control!)
     const forward = rotateVecByQuat(0, 1, 0, ent.quat);
     const moi = ent.fuelSystem.momentOfInertia;
 
+    // 2. Orientation & Attitude Dynamics
     if (!ent.landed) {
       let torqueX = 0;
       let torqueY = 0;
@@ -111,23 +176,14 @@ export class PhysicsEngine {
         torqueY += ent.controls.roll * (ent.analysis.torqueAuthority * 0.7);
         torqueZ += ent.controls.yaw * ctrlAuthority;
 
-        // SAS rate damping when user is not commanding that axis
         const sasGain = Math.min(moi * 3.5, ctrlAuthority * 1.4);
         if (ent.sasEnabled) {
-          if (Math.abs(ent.controls.pitch) < 0.05) {
-            torqueX -= ent.angVel.x * sasGain;
-          }
-          if (Math.abs(ent.controls.roll) < 0.05) {
-            torqueY -= ent.angVel.y * sasGain;
-          }
-          if (Math.abs(ent.controls.yaw) < 0.05) {
-            torqueZ -= ent.angVel.z * sasGain;
-          }
+          if (Math.abs(ent.controls.pitch) < 0.05) torqueX -= ent.angVel.x * sasGain;
+          if (Math.abs(ent.controls.roll) < 0.05) torqueY -= ent.angVel.y * sasGain;
+          if (Math.abs(ent.controls.yaw) < 0.05) torqueZ -= ent.angVel.z * sasGain;
         }
       }
 
-      // Passive aerodynamic damping inside atmosphere (fins help stabilize!)
-      const atmo = getAtmosphereAtAltitude(altEarth);
       if (atmo.density > 0.001) {
         const aeroDamp = (1 + ent.analysis.stabilityBonus * 4.0) * atmo.density * 450;
         torqueX -= ent.angVel.x * aeroDamp;
@@ -138,7 +194,6 @@ export class PhysicsEngine {
       ent.angVel.y = Math.max(-4, Math.min(4, ent.angVel.y + (torqueY / moi) * dt));
       ent.angVel.z = Math.max(-4, Math.min(4, ent.angVel.z + (torqueZ / moi) * dt));
 
-      // Apply local angular velocity to world quaternion
       const angSpeed = Math.hypot(ent.angVel.x, ent.angVel.y, ent.angVel.z);
       if (angSpeed > 1e-6) {
         const dq = quatFromAxisAngle(
@@ -155,170 +210,124 @@ export class PhysicsEngine {
       ent.angVel.z = 0;
     }
 
-    // 3. Forces: Gravity + Thrust + Aerodynamic Drag
+    // 3. Forces: N-Body Gravity + Thrust + Planet-Relative Drag
     const grav = getGravityAcceleration(ent.pos.x, ent.pos.y, ent.pos.z, t);
     const thrustAccX = (actualThrust * forward.x) / mass;
     const thrustAccY = (actualThrust * forward.y) / mass;
     const thrustAccZ = (actualThrust * forward.z) / mass;
 
-    // Atmospheric drag
-    const atmo = getAtmosphereAtAltitude(altEarth);
     let dragAccX = 0;
     let dragAccY = 0;
     let dragAccZ = 0;
     let dragForce = 0;
 
     if (atmo.density > 1e-6) {
-      const speed2 =
-        ent.vel.x * ent.vel.x + ent.vel.y * ent.vel.y + ent.vel.z * ent.vel.z;
+      const rvx = ent.vel.x - nearestSt.vx;
+      const rvy = ent.vel.y - nearestSt.vy;
+      const rvz = ent.vel.z - nearestSt.vz;
+      const speed2 = rvx * rvx + rvy * rvy + rvz * rvz;
       const speed = Math.sqrt(speed2);
       if (speed > 0.05) {
-        // Angle-of-attack factor: sideways flight causes higher drag
         const dot = Math.abs(
-          (ent.vel.x * forward.x + ent.vel.y * forward.y + ent.vel.z * forward.z) /
-            speed
+          (rvx * forward.x + rvy * forward.y + rvz * forward.z) / speed
         );
         const aoaFactor = 1.0 + (1.0 - dot) * 2.5;
         const cd = BASE_CD * ent.analysis.dragMultiplier * aoaFactor;
         dragForce = 0.5 * atmo.density * speed2 * cd * CROSS_SECTION_AREA;
         const dragAcc = dragForce / mass;
-        dragAccX = -dragAcc * (ent.vel.x / speed);
-        dragAccY = -dragAcc * (ent.vel.y / speed);
-        dragAccZ = -dragAcc * (ent.vel.z / speed);
+        dragAccX = -dragAcc * (rvx / speed);
+        dragAccY = -dragAcc * (rvy / speed);
+        dragAccZ = -dragAcc * (rvz / speed);
       }
     }
     ent.currentDrag = dragForce;
 
-    // 4. Handle Landed State (Launchpad or Moon/Earth resting)
+    // 4. Handle Landed State on any planet/moon
     if (ent.landed) {
-      if (ent.landedBody === 'Moon') {
-        const moon = grav.moon;
-        const nx = (ent.pos.x - moon.x) / grav.rMoon;
-        const ny = (ent.pos.y - moon.y) / grav.rMoon;
-        const nz = (ent.pos.z - moon.z) / grav.rMoon;
-        // Moon gravity pulls inward (-n); check if thrust lifts off
-        const radialThrustAcc =
-          thrustAccX * nx + thrustAccY * ny + thrustAccZ * nz;
-        const moonGravMag = MOON.mu / (MOON.radius * MOON.radius);
-        if (radialThrustAcc > moonGravMag * 1.02) {
-          ent.landed = false;
-          ent.landedBody = null;
-        } else {
-          // Stay anchored to Moon surface moving with Moon
-          const relX = ent.pos.x - moon.x;
-          const relY = ent.pos.y - moon.y;
-          const relZ = ent.pos.z - moon.z;
-          const moonNext = getMoonState(t + dt);
-          const scale = MOON.radius / Math.max(1, Math.hypot(relX, relY, relZ));
-          ent.pos.x = moonNext.x + relX * scale;
-          ent.pos.y = moonNext.y + relY * scale;
-          ent.pos.z = moonNext.z + relZ * scale;
-          ent.vel.x = moonNext.vx;
-          ent.vel.y = moonNext.vy;
-          ent.vel.z = moonNext.vz;
-          ent.currentGForce = moonGravMag / 9.81;
-          return;
-        }
-      } else {
-        const nx = ent.pos.x / rE;
-        const ny = ent.pos.y / rE;
-        const nz = ent.pos.z / rE;
-        const radialNetAcc =
-          (grav.ax + thrustAccX) * nx +
-          (grav.ay + thrustAccY) * ny +
-          (grav.az + thrustAccZ) * nz;
+      const bodyId = ent.landedBody || 'Earth';
+      const bNow = states[bodyId];
+      const bNext = statesNext[bodyId];
+      const relX = ent.pos.x - bNow.x;
+      const relY = ent.pos.y - bNow.y;
+      const relZ = ent.pos.z - bNow.z;
+      const r = Math.max(1, Math.hypot(relX, relY, relZ));
+      const nx = relX / r;
+      const ny = relY / r;
+      const nz = relZ / r;
 
-        if (radialNetAcc > 0.05) {
-          ent.landed = false;
-          ent.landedBody = null;
-        } else {
-          const surfaceR = this._getEarthSurfaceRadius(ent.pos.x, ent.pos.y, ent.pos.z);
-          ent.pos.x = nx * surfaceR;
-          ent.pos.y = ny * surfaceR;
-          ent.pos.z = nz * surfaceR;
-          ent.vel.x = 0;
-          ent.vel.y = 0;
-          ent.vel.z = 0;
-          ent.currentGForce = 1.0;
-          return;
-        }
+      const radialThrustAcc = thrustAccX * nx + thrustAccY * ny + thrustAccZ * nz;
+      const surfG = bNow.body.surfaceGravity;
+
+      if (radialThrustAcc > surfG * 1.01) {
+        ent.landed = false;
+        ent.landedBody = null;
+      } else {
+        const surfR = this._getSurfaceRadiusForBody(bNow.body, relX, relY, relZ);
+        ent.pos.x = bNext.x + nx * surfR;
+        ent.pos.y = bNext.y + ny * surfR;
+        ent.pos.z = bNext.z + nz * surfR;
+        ent.vel.x = bNext.vx;
+        ent.vel.y = bNext.vy;
+        ent.vel.z = bNext.vz;
+        ent.currentGForce = surfG / 9.81;
+        return;
       }
     }
 
-    // 5. Semi-implicit Euler / Velocity-Verlet Integration in Flight
-    const totalNonGravAccX = thrustAccX + dragAccX;
-    const totalNonGravAccY = thrustAccY + dragAccY;
-    const totalNonGravAccZ = thrustAccZ + dragAccZ;
+    // 5. Integration
+    const nonGravX = thrustAccX + dragAccX;
+    const nonGravY = thrustAccY + dragAccY;
+    const nonGravZ = thrustAccZ + dragAccZ;
+    ent.currentGForce = Math.hypot(nonGravX, nonGravY, nonGravZ) / 9.81;
 
-    ent.currentGForce =
-      Math.hypot(totalNonGravAccX, totalNonGravAccY, totalNonGravAccZ) / 9.81;
-
-    const accX = grav.ax + totalNonGravAccX;
-    const accY = grav.ay + totalNonGravAccY;
-    const accZ = grav.az + totalNonGravAccZ;
-
-    ent.vel.x += accX * dt;
-    ent.vel.y += accY * dt;
-    ent.vel.z += accZ * dt;
+    ent.vel.x += (grav.ax + nonGravX) * dt;
+    ent.vel.y += (grav.ay + nonGravY) * dt;
+    ent.vel.z += (grav.az + nonGravZ) * dt;
 
     ent.pos.x += ent.vel.x * dt;
     ent.pos.y += ent.vel.y * dt;
     ent.pos.z += ent.vel.z * dt;
 
-    // 6. Surface Collision Check (Earth & Moon)
-    const newRE = Math.hypot(ent.pos.x, ent.pos.y, ent.pos.z);
-    const surfRE = this._getEarthSurfaceRadius(ent.pos.x, ent.pos.y, ent.pos.z);
-    if (newRE <= surfRE) {
-      const impactSpeed = Math.hypot(ent.vel.x, ent.vel.y, ent.vel.z);
-      const nx = ent.pos.x / newRE;
-      const ny = ent.pos.y / newRE;
-      const nz = ent.pos.z / newRE;
-      ent.pos.x = nx * surfRE;
-      ent.pos.y = ny * surfRE;
-      ent.pos.z = nz * surfRE;
-      ent.vel.x = 0;
-      ent.vel.y = 0;
-      ent.vel.z = 0;
-      ent.landed = true;
-      ent.landedBody = 'Earth';
-      if (impactSpeed >= SAFE_LANDING_SPEED) {
-        ent.crashed = true;
-        ent.engineOn = false;
-        ent.lastControlAlert = `CRASHED ON EARTH (${impactSpeed.toFixed(1)} m/s)`;
-      } else {
-        ent.engineOn = false;
-      }
-      return;
-    }
+    // 6. Universal Surface Collision & Landing Achievements
+    for (const body of CELESTIAL_BODIES) {
+      const bNext = statesNext[body.id];
+      const dx = ent.pos.x - bNext.x;
+      const dy = ent.pos.y - bNext.y;
+      const dz = ent.pos.z - bNext.z;
+      const dist = Math.hypot(dx, dy, dz);
+      const surfR = this._getSurfaceRadiusForBody(body, dx, dy, dz);
 
-    const moonNext = getMoonState(t + dt);
-    const dxM = ent.pos.x - moonNext.x;
-    const dyM = ent.pos.y - moonNext.y;
-    const dzM = ent.pos.z - moonNext.z;
-    const newRM = Math.hypot(dxM, dyM, dzM);
-    if (newRM <= MOON.radius) {
-      const relVx = ent.vel.x - moonNext.vx;
-      const relVy = ent.vel.y - moonNext.vy;
-      const relVz = ent.vel.z - moonNext.vz;
-      const impactSpeed = Math.hypot(relVx, relVy, relVz);
-      const nx = dxM / newRM;
-      const ny = dyM / newRM;
-      const nz = dzM / newRM;
-      ent.pos.x = moonNext.x + nx * MOON.radius;
-      ent.pos.y = moonNext.y + ny * MOON.radius;
-      ent.pos.z = moonNext.z + nz * MOON.radius;
-      ent.vel.x = moonNext.vx;
-      ent.vel.y = moonNext.vy;
-      ent.vel.z = moonNext.vz;
-      ent.landed = true;
-      ent.landedBody = 'Moon';
-      if (impactSpeed >= SAFE_LANDING_SPEED) {
-        ent.crashed = true;
+      if (dist <= surfR) {
+        const invD = dist > 1e-6 ? 1 / dist : 1;
+        const nx = dx * invD;
+        const ny = dy * invD;
+        const nz = dz * invD;
+
+        const rvx = ent.vel.x - bNext.vx;
+        const rvy = ent.vel.y - bNext.vy;
+        const rvz = ent.vel.z - bNext.vz;
+        const impactSpeed = Math.hypot(rvx, rvy, rvz);
+
+        ent.pos.x = bNext.x + nx * surfR;
+        ent.pos.y = bNext.y + ny * surfR;
+        ent.pos.z = bNext.z + nz * surfR;
+        ent.vel.x = bNext.vx;
+        ent.vel.y = bNext.vy;
+        ent.vel.z = bNext.vz;
+        ent.landed = true;
+        ent.landedBody = body.id;
         ent.engineOn = false;
-        ent.lastControlAlert = `CRASHED ON MOON (${impactSpeed.toFixed(1)} m/s)`;
-      } else {
-        ent.engineOn = false;
-        ent.lastControlAlert = 'TOUCHDOWN ON MOON!';
+
+        if (body.id === 'Sun' || impactSpeed >= ent.effectiveSafeLandingSpeed) {
+          ent.crashed = true;
+          ent.lastControlAlert =
+            body.id === 'Sun'
+              ? 'VAPORIZED IN SOLAR CORONA'
+              : `CRASHED ON ${body.name.toUpperCase()} (${impactSpeed.toFixed(1)} m/s)`;
+        } else {
+          this.entityManager.recordLanding(ent, body.id);
+        }
+        return;
       }
     }
   }

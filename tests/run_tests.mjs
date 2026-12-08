@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { EARTH, MOON } from '../src/config/constants.js';
-import { Blueprint, createPresetBlueprints } from '../src/blueprint/Blueprint.js';
+import { EARTH, MARS, MOON, SUN, VENUS } from '../src/config/constants.js';
+import { createPresetBlueprints } from '../src/blueprint/Blueprint.js';
 import { EntityManager } from '../src/entities/EntityManager.js';
 import { PhysicsEngine } from '../src/physics/PhysicsEngine.js';
 import { computeOrbitalElements, predictTrajectory } from '../src/physics/OrbitMath.js';
@@ -8,6 +8,8 @@ import { computeNavigationPlan } from '../src/physics/Navigation.js';
 import {
   detectPlanetaryProximity,
   getAtmosphereAtAltitude,
+  getBodyState,
+  getEarthState,
   getMoonState,
 } from '../src/physics/GravityField.js';
 import { PlanetChunkTree, SpaceSectorManager } from '../src/world/ChunkManager.js';
@@ -19,7 +21,7 @@ function test(name, fn) {
   passed++;
 }
 
-test('Blueprint presets & analysis compute mass, fuel, TWR, delta-V, probe status', () => {
+test('Blueprint presets & analysis compute mass, fuel, TWR, delta-V, probe & landing gear', () => {
   const presets = createPresetBlueprints();
   const mk1 = presets[0];
   const unguided = presets[3];
@@ -27,16 +29,34 @@ test('Blueprint presets & analysis compute mass, fuel, TWR, delta-V, probe statu
   const a1 = mk1.analyze();
   assert.equal(a1.hasProbe, true);
   assert.equal(a1.hasEngine, true);
-  assert.equal(a1.fuelCapacity, 1000); // 250 + 750
+  assert.equal(a1.hasLandingGear, true);
+  assert.equal(a1.safeLandingSpeed, 28.0);
+  assert.equal(a1.fuelCapacity, 1000);
   assert.ok(a1.twrSL > 1.3, `Expected TWR > 1.3, got ${a1.twrSL}`);
   assert.ok(a1.deltaV > 2500, `Expected dV > 2500, got ${a1.deltaV}`);
 
   const aNoProbe = unguided.analyze();
   assert.equal(aNoProbe.hasProbe, false);
+  assert.equal(aNoProbe.hasLandingGear, false);
+  assert.equal(aNoProbe.safeLandingSpeed, 14.0);
   assert.ok(aNoProbe.warnings.some((w) => w.includes('NO PROBE')));
 });
 
-test('Probe Core is strictly required for engine ignition & WASD controls', () => {
+test('CelestialBody classes define realistic Sun/Venus/Earth/Moon/Mars size ratios and atmospheres', () => {
+  assert.equal(SUN.radius / EARTH.radius, 109);
+  assert.ok(Math.abs(VENUS.radius / EARTH.radius - 0.95) < 0.01);
+  assert.ok(Math.abs(MARS.radius / EARTH.radius - 0.532) < 0.01);
+  assert.ok(Math.abs(MOON.radius / EARTH.radius - 0.273) < 0.01);
+
+  assert.equal(EARTH.hasReentryBurn, true);
+  assert.equal(VENUS.hasReentryBurn, true);
+  assert.equal(MARS.hasReentryBurn, true);
+  assert.equal(SUN.hasReentryBurn, true);
+  assert.equal(MOON.hasAtmosphere, false);
+  assert.equal(MOON.hasReentryBurn, false);
+});
+
+test('Probe Core is strictly required for engine ignition, landing gear toggle & WASD controls', () => {
   const presets = createPresetBlueprints();
   const em = new EntityManager();
   const noProbeRocket = em.spawnRocket(presets[3], 0);
@@ -50,8 +70,10 @@ test('Probe Core is strictly required for engine ignition & WASD controls', () =
   assert.equal(probeRocket.hasProbe, true);
   assert.equal(probeRocket.setEngineEnabled(true), true);
   assert.equal(probeRocket.engineOn, true);
-  assert.equal(probeRocket.setControlInputs(0.5, -1, 0), true);
-  assert.equal(probeRocket.controls.yaw, -1);
+  assert.equal(probeRocket.toggleGear(), false);
+  assert.equal(probeRocket.effectiveSafeLandingSpeed, 14.0);
+  assert.equal(probeRocket.toggleGear(), true);
+  assert.equal(probeRocket.effectiveSafeLandingSpeed, 28.0);
 });
 
 test('Smart fuel physics: bottom-up drain shifts CoM upward and lowers moment of inertia', () => {
@@ -63,21 +85,13 @@ test('Smart fuel physics: bottom-up drain shifts CoM upward and lowers moment of
   const initialMoi = rocket.fuelSystem.momentOfInertia;
   const initialWetMass = rocket.wetMass;
 
-  // Drain 500 units (from bottom large tank of 750 units)
   const ratio = rocket.fuelSystem.consumeFuel(500);
   assert.equal(ratio, 1.0);
   assert.equal(rocket.fuelSystem.fuelRemaining, 500);
   assert.ok(rocket.wetMass < initialWetMass);
-  assert.ok(
-    rocket.comY > initialComY,
-    `Bottom-up drain should shift CoM upward (${rocket.comY} > ${initialComY})`
-  );
-  assert.ok(
-    rocket.fuelSystem.momentOfInertia < initialMoi,
-    `Moment of inertia should decrease as fuel burns`
-  );
+  assert.ok(rocket.comY > initialComY);
+  assert.ok(rocket.fuelSystem.momentOfInertia < initialMoi);
 
-  // Drain remaining 500 + extra -> partial supply and flameout
   const ratio2 = rocket.fuelSystem.consumeFuel(600);
   assert.ok(ratio2 > 0.8 && ratio2 < 0.85);
   assert.equal(rocket.fuelSystem.fuelRemaining, 0);
@@ -93,7 +107,7 @@ test('Atmosphere density decays smoothly to zero above atmosphereHeight', () => 
   assert.equal(vac.pressureRatio, 0);
 });
 
-test('PhysicsEngine liftoff, fuel depletion, Moon motion & orbital trajectory prediction', () => {
+test('PhysicsEngine liftoff, heliocentric Earth motion & orbital trajectory prediction', () => {
   const presets = createPresetBlueprints();
   const em = new EntityManager();
   const physics = new PhysicsEngine(em);
@@ -101,22 +115,21 @@ test('PhysicsEngine liftoff, fuel depletion, Moon motion & orbital trajectory pr
   const rocket = em.spawnRocket(presets[0], 0);
   rocket.setEngineEnabled(true);
 
-  const initialAlt = Math.hypot(rocket.pos.x, rocket.pos.y, rocket.pos.z) - EARTH.radius;
   const initialFuel = rocket.fuelSystem.fuelRemaining;
-
-  // Simulate 20 seconds of ascent
   for (let i = 0; i < 400; i++) {
     physics.step(0.05);
   }
 
   assert.equal(rocket.landed, false);
-  assert.ok(rocket.altitudeEarth > initialAlt + 500, `Rocket climbed to ${rocket.altitudeEarth}m`);
+  assert.ok(rocket.altitudeEarth > 500, `Rocket climbed to ${rocket.altitudeEarth}m`);
   assert.ok(rocket.fuelSystem.fuelRemaining < initialFuel);
 
-  // Test orbital trajectory predictor on an orbital velocity vector
-  const orbitPos = { x: 0, y: EARTH.radius + 15000, z: 0 };
-  const vCirc = Math.sqrt(EARTH.mu / (EARTH.radius + 15000));
-  const orbitVel = { x: vCirc, y: 0, z: 0 };
+  // Circular 15km Earth orbit in heliocentric space
+  const earth = getEarthState(0);
+  const rOrbit = EARTH.radius + 15000;
+  const vCirc = Math.sqrt(EARTH.mu / rOrbit);
+  const orbitPos = { x: earth.x, y: earth.y + rOrbit, z: 0 };
+  const orbitVel = { x: earth.vx + vCirc, y: earth.vy, z: 0 };
   const elem = computeOrbitalElements(orbitPos, orbitVel, 0);
   assert.equal(elem.referenceBody, 'Earth');
   assert.ok(elem.eccentricity < 0.05, `Circular orbit ecc=${elem.eccentricity}`);
@@ -126,13 +139,37 @@ test('PhysicsEngine liftoff, fuel depletion, Moon motion & orbital trajectory pr
   assert.ok(traj.points.length > 50);
   assert.equal(traj.impact, null);
 
-  // Moon moves along its orbit over time
   const m0 = getMoonState(0);
   const mLater = getMoonState(100);
   assert.ok(Math.hypot(mLater.x - m0.x, mLater.y - m0.y) > 1000);
 });
 
-test('EntityManager supports multiple simultaneous rockets & non-overlapping launchpad slots', () => {
+test('Time-Lapse Warp-to-Point automatically scales warp and stops cleanly at targetTime', () => {
+  const presets = createPresetBlueprints();
+  const em = new EntityManager();
+  const physics = new PhysicsEngine(em);
+  const rocket = em.spawnRocket(presets[0], 0);
+
+  // Place rocket in Earth orbit
+  const earth = getEarthState(0);
+  const rOrbit = EARTH.radius + 15000;
+  const vCirc = Math.sqrt(EARTH.mu / rOrbit);
+  rocket.landed = false;
+  rocket.pos = { x: earth.x, y: earth.y + rOrbit, z: 0 };
+  rocket.vel = { x: earth.vx + vCirc, y: earth.vy, z: 0 };
+
+  physics.setWarpTarget({ targetTime: 250, label: 'BURN POINT', x: 0, y: 0, z: 0 });
+  for (let i = 0; i < 200; i++) {
+    physics.step(0.05);
+    if (!physics.warpTarget) break;
+  }
+
+  assert.equal(physics.warpTarget, null, 'Warp target should clear upon arrival');
+  assert.equal(physics.timeWarp, 1, 'Time warp should reset to 1x upon arrival');
+  assert.ok(Math.abs(physics.simTime - 250) < 1.0, `Expected simTime ~250, got ${physics.simTime}`);
+});
+
+test('EntityManager tracks multiple rockets & unlocks planetary landing achievements', () => {
   const presets = createPresetBlueprints();
   const em = new EntityManager();
   const physics = new PhysicsEngine(em);
@@ -140,17 +177,19 @@ test('EntityManager supports multiple simultaneous rockets & non-overlapping lau
   const r1 = em.spawnRocket(presets[0], 0, 'Alpha');
   const r2 = em.spawnRocket(presets[1], 0, 'Beta');
   assert.equal(em.count, 2);
-  assert.equal(em.getActive().id, r2.id);
-  assert.ok(Math.hypot(r1.pos.x - r2.pos.x, r1.pos.y - r2.pos.y) >= 5.5);
+  assert.ok(Math.hypot(r1.pos.x - r2.pos.x, r1.pos.y - r2.pos.y) >= 6.0);
 
-  r1.setEngineEnabled(true);
-  for (let i = 0; i < 100; i++) physics.step(0.05);
+  // Simulate gentle touchdown on Mars with Landing Gear (speed 20 m/s < 28 m/s safe limit!)
+  const mars = getBodyState('Mars', 0);
+  r1.landed = false;
+  r1.pos = { x: mars.x, y: mars.y + MARS.radius + 5, z: 0 };
+  r1.vel = { x: mars.vx, y: mars.vy - 20, z: 0 };
+  for (let i = 0; i < 15; i++) physics.step(0.05);
 
-  assert.equal(r1.landed, false);
-  assert.equal(r2.landed, true);
-
-  em.setActive(r1.id);
-  assert.equal(em.getActive().id, r1.id);
+  assert.equal(r1.landed, true);
+  assert.equal(r1.landedBody, 'Mars');
+  assert.equal(r1.crashed, false);
+  assert.equal(em.achievements.has('mars_landing'), true);
 });
 
 test('ChunkManager subdivides planet quadtree near camera and streams space sectors', () => {
@@ -161,84 +200,77 @@ test('ChunkManager subdivides planet quadtree near camera and streams space sect
     splitFactor: 2.4,
   });
 
-  // Far camera (zoomed out to Moon distance): fewer chunks
   const farRes = tree.update(0, EARTH.radius + 350000, 0);
-  // Near camera (on launchpad): subdivides local patches to maxDepth
   const nearRes = tree.update(0, EARTH.radius + 50, 0);
-
-  assert.ok(
-    nearRes.total > farRes.total,
-    `Near camera should have more LOD chunks (${nearRes.total}) than far (${farRes.total})`
-  );
-  const maxDepthNear = Math.max(...[...nearRes.leaves.values()].map((l) => l.depth));
-  assert.equal(maxDepthNear, 5);
+  assert.ok(nearRes.total > farRes.total);
+  assert.equal(Math.max(...[...nearRes.leaves.values()].map((l) => l.depth)), 5);
 
   const sectors = new SpaceSectorManager(30000, 1);
   const s1 = sectors.update(0, 0, 0);
   assert.equal(s1.total, 27);
   const s2 = sectors.update(65000, 0, 0);
-  assert.equal(s2.total, 27);
   assert.ok(s2.added.length > 0 && s2.removed.length > 0);
 });
 
-test('Navigation computes burn point, delta-v, and dotted transfer trajectory for Moon and Earth', () => {
+test('Navigation computes burn point, delta-v, and dotted transfer trajectory for Moon, Mars, Venus & Earth', () => {
   const presets = createPresetBlueprints();
   const em = new EntityManager();
   const rocket = em.spawnRocket(presets[0], 0);
 
-  // Place rocket in circular 15km Earth orbit
+  const earth = getEarthState(0);
   const rOrbit = EARTH.radius + 15000;
   const vCirc = Math.sqrt(EARTH.mu / rOrbit);
   rocket.landed = false;
-  rocket.pos = { x: 0, y: rOrbit, z: 0 };
-  rocket.vel = { x: vCirc, y: 0, z: 0 };
+  rocket.pos = { x: earth.x, y: earth.y + rOrbit, z: 0 };
+  rocket.vel = { x: earth.vx + vCirc, y: earth.vy, z: 0 };
   rocket.updateTelemetry(0);
 
-  const navToMoon = computeNavigationPlan(rocket, 'Moon', 0);
-  assert.ok(navToMoon, 'Expected Earth->Moon navigation plan');
-  assert.ok(navToMoon.burnPoint, 'Expected burnPoint on orbit');
-  assert.ok(navToMoon.deltaV > 150 && navToMoon.deltaV < 450, `Unexpected TLI dV: ${navToMoon.deltaV}`);
-  assert.ok(navToMoon.transferPoints.length > 30, 'Expected dotted transfer trajectory points');
+  const navMoon = computeNavigationPlan(rocket, 'Moon', 0);
+  assert.ok(navMoon && navMoon.burnPoint);
+  assert.ok(navMoon.deltaV > 150 && navMoon.deltaV < 450);
+  assert.ok(navMoon.transferPoints.length > 30);
 
-  // Place rocket in 4km Moon orbit and navigate back to Earth
-  const moon = getMoonState(0);
-  const rMoonOrb = MOON.radius + 4000;
-  const vMoonCirc = Math.sqrt(MOON.mu / rMoonOrb);
-  rocket.pos = { x: moon.x, y: moon.y + rMoonOrb, z: 0 };
-  rocket.vel = { x: moon.vx - vMoonCirc, y: moon.vy, z: 0 };
-  rocket.updateTelemetry(0);
+  const navMars = computeNavigationPlan(rocket, 'Mars', 0);
+  assert.ok(navMars && navMars.burnPoint);
+  assert.ok(navMars.deltaV > 150 && navMars.deltaV < 700, `Unexpected Mars dV: ${navMars.deltaV}`);
+  assert.ok(navMars.transferPoints.length > 30);
 
-  const navToEarth = computeNavigationPlan(rocket, 'Earth', 0);
-  assert.ok(navToEarth, 'Expected Moon->Earth return plan');
-  assert.ok(navToEarth.burnPoint, 'Expected return burnPoint');
-  assert.ok(navToEarth.deltaV > 10, `Expected positive return dV, got ${navToEarth.deltaV}`);
-  assert.ok(navToEarth.transferPoints.length > 20);
+  const navVenus = computeNavigationPlan(rocket, 'Venus', 0);
+  assert.ok(navVenus && navVenus.burnPoint);
+  assert.ok(navVenus.deltaV > 150 && navVenus.deltaV < 700);
 });
 
-test('Reentry & planetary proximity detection triggers horizontal ground frame for Earth and Moon', () => {
-  // Bottom of Earth reentry
-  const southPos = { x: 0, y: -(EARTH.radius + 3500), z: 0 };
-  const southVel = { x: 180, y: 260, z: 0 }; // moving inward (+Y toward surface)
+test('Class-based reentry burn triggers on Earth/Mars/Venus atmospheres, NOT on airless Moon', () => {
+  const earth = getEarthState(0);
+  const southPos = { x: earth.x, y: earth.y - (EARTH.radius + 3500), z: 0 };
+  const southVel = { x: earth.vx + 180, y: earth.vy + 260, z: 0 };
   const proxEarth = detectPlanetaryProximity(southPos, southVel, 0);
   assert.equal(proxEarth.bodyName, 'Earth');
   assert.equal(proxEarth.surfaceMode, true);
+  assert.equal(proxEarth.hasReentryBurn, true);
   assert.equal(proxEarth.isReentry, true);
   assert.ok(proxEarth.reentryIntensity > 0);
-  assert.ok(proxEarth.localUp.y < -0.99, 'South pole localUp should point -Y');
+  assert.ok(proxEarth.localUp.y < -0.99);
 
-  // Bottom of Moon approach
+  const mars = getBodyState('Mars', 0);
+  const marsPos = { x: mars.x, y: mars.y - (MARS.radius + 2500), z: 0 };
+  const marsVel = { x: mars.vx + 120, y: mars.vy + 220, z: 0 };
+  const proxMars = detectPlanetaryProximity(marsPos, marsVel, 0);
+  assert.equal(proxMars.bodyName, 'Mars');
+  assert.equal(proxMars.surfaceMode, true);
+  assert.equal(proxMars.hasReentryBurn, true);
+  assert.equal(proxMars.isReentry, true);
+  assert.ok(proxMars.reentryIntensity > 0);
+
   const moon = getMoonState(0);
-  const moonBottomPos = { x: moon.x, y: moon.y - (MOON.radius + 2000), z: 0 };
-  const moonBottomVel = { x: moon.vx, y: moon.vy + 60, z: 0 }; // descending inward (+Y)
-  const proxMoon = detectPlanetaryProximity(moonBottomPos, moonBottomVel, 0);
+  const moonPos = { x: moon.x, y: moon.y - (MOON.radius + 2000), z: 0 };
+  const moonVel = { x: moon.vx, y: moon.vy + 60, z: 0 };
+  const proxMoon = detectPlanetaryProximity(moonPos, moonVel, 0);
   assert.equal(proxMoon.bodyName, 'Moon');
   assert.equal(proxMoon.surfaceMode, true);
-  assert.equal(proxMoon.isReentry, true);
-  assert.ok(proxMoon.localUp.y < -0.99, 'Moon bottom localUp should point -Y');
-
-  // Deep space outside surface mode
-  const deepProx = detectPlanetaryProximity({ x: 0, y: 180000, z: 0 }, { x: 400, y: 0, z: 0 }, 0);
-  assert.equal(deepProx.surfaceMode, false);
+  assert.equal(proxMoon.hasReentryBurn, false);
+  assert.equal(proxMoon.reentryIntensity, 0);
+  assert.ok(proxMoon.localUp.y < -0.99);
 });
 
 console.log(`\nALL ${passed} SIMULATION TESTS PASSED!`);

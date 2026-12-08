@@ -1,0 +1,12 @@
+# Deployable Aerospace Landing Gear Leg (hinge origin at (0,0,0), extends +X outward and -Z downward to z=-1.82)
+# Hull mounting bracket
+bracket = box(0.18, 0.22, 0.95) | bevel("all", 0.02, segs=1) | align_z0(-0.05) | move(0.06, 0, 0) | mat("mount_dark", color=(0.24, 0.27, 0.32), metallic=0.80, roughness=0.32) | group("landing_gear/bracket")
+
+# Primary telescopic leg boom
+main_strut = tube([(0.12, 0, 0.10), (1.06, 0, -1.76)], r=0.065, segs=16) | mat("leg_alloy", color=(0.86, 0.88, 0.92), metallic=0.75, roughness=0.28) | group("landing_gear/strut")
+
+# Upper hydraulic shock damper strut
+damper_strut = tube([(0.10, 0, 0.82), (0.66, 0, -0.92)], r=0.042, segs=14) | mat("chrome_piston", color=(0.72, 0.75, 0.80), metallic=0.92, roughness=0.18) | group("landing_gear/damper")
+
+# Wide planetary touchdown footpad
+footpad = cyl(0.28, 0.08, segs=24) | align_z0(-1.84) | move(1.06, 0, 0) | mat("pad_amber", color=(0.88, 0.52, 0.14), metallic=0.55, roughness=0.38) | group("landing_gear/footpad")

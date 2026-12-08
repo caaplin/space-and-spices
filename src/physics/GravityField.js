@@ -1,14 +1,21 @@
-import { EARTH, MOON } from '../config/constants.js';
+import {
+  BODY_BY_ID,
+  CELESTIAL_BODIES,
+  EARTH,
+  MARS,
+  MOON,
+  SUN,
+  VENUS,
+} from '../config/constants.js';
 
-/**
- * Returns Moon position and velocity in world XY orbital plane at simulation time t (seconds).
- */
-export function getMoonState(t) {
-  const angle = MOON.initialAngle + MOON.angularVelocity * t;
+export const MOON_SOI_RADIUS = MOON.soiRadius;
+
+function computeCircularOrbit(body, t) {
+  const angle = body.initialAngle + body.angularVelocity * t;
   const cosA = Math.cos(angle);
   const sinA = Math.sin(angle);
-  const r = MOON.orbitRadius;
-  const v = MOON.orbitalSpeed;
+  const r = body.orbitRadius;
+  const v = body.orbitalSpeed;
   return {
     angle,
     x: r * cosA,
@@ -21,164 +28,194 @@ export function getMoonState(t) {
 }
 
 /**
- * Returns atmospheric density (kg/m^3) and sea-level pressure ratio [0..1] at Earth altitude (m).
+ * Returns world-space state { body, x, y, z, vx, vy, vz, angle } for any CelestialBody at time t.
  */
-export function getAtmosphereAtAltitude(altitude) {
-  if (altitude >= EARTH.atmosphereHeight) {
-    return { density: 0, pressureRatio: 0 };
+export function getBodyState(bodyId, t) {
+  const body = BODY_BY_ID[bodyId];
+  if (!body || body.id === 'Sun') {
+    return { body: SUN, angle: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
   }
-  const h = Math.max(0, altitude);
-  // Smooth taper in top 15% of atmosphere so cutoff at atmosphereHeight is C1 continuous
-  const rawExp = Math.exp(-h / EARTH.atmosphereScaleHeight);
-  const fadeStart = EARTH.atmosphereHeight * 0.85;
-  let taper = 1.0;
-  if (h > fadeStart) {
-    const u = (h - fadeStart) / (EARTH.atmosphereHeight - fadeStart);
-    taper = Math.max(0, 1 - u * u * (3 - 2 * u));
+  if (!body.parentId || body.parentId === 'Sun') {
+    const o = computeCircularOrbit(body, t);
+    return { body, ...o };
   }
-  const pressureRatio = rawExp * taper;
+  // Moon around parent planet (Earth)
+  const parent = getBodyState(body.parentId, t);
+  const rel = computeCircularOrbit(body, t);
   return {
-    density: EARTH.seaLevelDensity * pressureRatio,
-    pressureRatio,
+    body,
+    angle: rel.angle,
+    x: parent.x + rel.x,
+    y: parent.y + rel.y,
+    z: parent.z + rel.z,
+    vx: parent.vx + rel.vx,
+    vy: parent.vy + rel.vy,
+    vz: parent.vz + rel.vz,
   };
 }
 
+export function getAllBodyStates(t) {
+  const earth = getBodyState('Earth', t);
+  const moonRel = computeCircularOrbit(MOON, t);
+  const moon = {
+    body: MOON,
+    angle: moonRel.angle,
+    x: earth.x + moonRel.x,
+    y: earth.y + moonRel.y,
+    z: earth.z + moonRel.z,
+    vx: earth.vx + moonRel.vx,
+    vy: earth.vy + moonRel.vy,
+    vz: earth.vz + moonRel.vz,
+  };
+  const venus = getBodyState('Venus', t);
+  const mars = getBodyState('Mars', t);
+  const sun = { body: SUN, angle: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+  return { Sun: sun, Venus: venus, Earth: earth, Moon: moon, Mars: mars };
+}
+
+export function getMoonState(t) {
+  return getBodyState('Moon', t);
+}
+
+export function getEarthState(t) {
+  return getBodyState('Earth', t);
+}
+
+export function getAtmosphereAtAltitude(altitude, body = EARTH) {
+  return body.getAtmosphereAtAltitude(altitude);
+}
+
 /**
- * Computes combined Earth + Moon Newtonian gravitational acceleration vector (m/s^2).
+ * Computes combined N-body Newtonian gravitational acceleration from Sun, Venus, Earth, Moon, Mars.
  */
 export function getGravityAcceleration(x, y, z, t) {
-  // Earth at origin (0,0,0)
-  const rE2 = x * x + y * y + z * z;
-  const rE = Math.sqrt(rE2);
+  const states = getAllBodyStates(t);
   let ax = 0;
   let ay = 0;
   let az = 0;
 
-  if (rE > 1.0) {
-    const invRE3 = -EARTH.mu / (rE2 * rE);
-    ax += x * invRE3;
-    ay += y * invRE3;
-    az += z * invRE3;
+  let rEarth = Infinity;
+  let rMoon = Infinity;
+
+  for (const id of ['Sun', 'Venus', 'Earth', 'Moon', 'Mars']) {
+    const st = states[id];
+    const dx = x - st.x;
+    const dy = y - st.y;
+    const dz = z - st.z;
+    const r2 = dx * dx + dy * dy + dz * dz;
+    const r = Math.sqrt(r2);
+
+    if (id === 'Earth') rEarth = r;
+    if (id === 'Moon') rMoon = r;
+
+    if (r > 1.0) {
+      const invR3 = -st.body.mu / (r2 * r);
+      ax += dx * invR3;
+      ay += dy * invR3;
+      az += dz * invR3;
+    }
   }
 
-  // Moon at moonState(t)
-  const moon = getMoonState(t);
-  const dxM = x - moon.x;
-  const dyM = y - moon.y;
-  const dzM = z - moon.z;
-  const rM2 = dxM * dxM + dyM * dyM + dzM * dzM;
-  const rM = Math.sqrt(rM2);
-
-  if (rM > 1.0) {
-    const invRM3 = -MOON.mu / (rM2 * rM);
-    ax += dxM * invRM3;
-    ay += dyM * invRM3;
-    az += dzM * invRM3;
-  }
-
-  return { ax, ay, az, rEarth: rE, rMoon: rM, moon };
+  return {
+    ax,
+    ay,
+    az,
+    rEarth,
+    rMoon,
+    earth: states.Earth,
+    moon: states.Moon,
+    states,
+  };
 }
 
-export const MOON_SOI_RADIUS =
-  MOON.orbitRadius * Math.pow(MOON.mu / EARTH.mu, 0.4); // ~56,800 m
+/**
+ * Returns the active Sphere of Influence (SOI) body state for position (x, y, z) at time t.
+ */
+export function getDominantBodyState(x, y, z, t) {
+  const states = getAllBodyStates(t);
+  // Check innermost SOIs first: Moon -> Earth / Mars / Venus -> Sun
+  for (const id of ['Moon', 'Earth', 'Mars', 'Venus']) {
+    const st = states[id];
+    const d = Math.hypot(x - st.x, y - st.y, z - st.z);
+    if (d <= st.body.soiRadius) {
+      return { ...st, distance: d };
+    }
+  }
+  const sun = states.Sun;
+  return { ...sun, distance: Math.hypot(x, y, z) };
+}
 
 /**
- * Universal planetary proximity & reentry/landing detector for all bodies (Earth & Moon).
- * Determines whether camera should lock to horizontal surface frame (localUp = normal from planet center)
- * and computes atmospheric reentry intensity.
+ * Universal planetary proximity & class-based atmospheric reentry detector for ALL bodies.
+ * Triggers horizontal ground camera lock in surface/reentry zones and reentry burn ONLY on
+ * bodies whose CelestialBody class defines an atmosphere with hasReentryBurn=true.
  */
 export function detectPlanetaryProximity(pos, vel, simTime) {
-  const moon = getMoonState(simTime);
+  const states = getAllBodyStates(simTime);
 
-  const rE = Math.hypot(pos.x, pos.y, pos.z);
-  const altEarth = rE - EARTH.radius;
+  let best = null;
+  let bestScore = Infinity;
 
-  const dxM = pos.x - moon.x;
-  const dyM = pos.y - moon.y;
-  const dzM = pos.z - moon.z;
-  const rM = Math.hypot(dxM, dyM, dzM);
-  const altMoon = rM - MOON.radius;
+  for (const body of CELESTIAL_BODIES) {
+    const st = states[body.id];
+    const dx = pos.x - st.x;
+    const dy = pos.y - st.y;
+    const dz = pos.z - st.z;
+    const dist = Math.hypot(dx, dy, dz);
+    const alt = dist - body.radius;
 
-  // Choose closest body by normalized surface proximity
-  const inMoonApproach = altMoon <= MOON.radius * 0.85;
-  const inEarthApproach = altEarth <= EARTH.atmosphereHeight * 1.18;
+    const atmoHeight = body.atmosphere ? body.atmosphere.height : 0;
+    const surfaceRange = Math.max(atmoHeight * 1.2, body.radius * 0.65);
+    const inSurfaceZone = alt <= surfaceRange;
 
-  if (inMoonApproach && (!inEarthApproach || altMoon < altEarth)) {
-    const invRM = rM > 1e-6 ? 1 / rM : 1;
-    const nx = dxM * invRM;
-    const ny = dyM * invRM;
-    const nz = dzM * invRM;
+    // Prioritize bodies inside their surface/atmosphere envelope, or closest normalized distance
+    const score = inSurfaceZone ? alt / Math.max(1, surfaceRange) : 10 + dist / body.radius;
+    if (score < bestScore) {
+      bestScore = score;
+      const invD = dist > 1e-6 ? 1 / dist : 1;
+      const nx = dx * invD;
+      const ny = dy * invD;
+      const nz = dz * invD;
 
-    const rvx = vel.x - moon.vx;
-    const rvy = vel.y - moon.vy;
-    const rvz = vel.z - moon.vz;
-    const radialVel = rvx * nx + rvy * ny + rvz * nz;
-    const relSpeed = Math.hypot(rvx, rvy, rvz);
-    const isDescent = altMoon < MOON.radius * 0.5 && radialVel < -12 && relSpeed > 35;
+      const rvx = vel.x - st.vx;
+      const rvy = vel.y - st.vy;
+      const rvz = vel.z - st.vz;
+      const radialVel = rvx * nx + rvy * ny + rvz * nz;
+      const relSpeed = Math.hypot(rvx, rvy, rvz);
 
-    return {
-      bodyName: 'Moon',
-      bodyCenter: { x: moon.x, y: moon.y, z: moon.z },
-      altitude: altMoon,
-      localUp: { x: nx, y: ny, z: nz },
-      surfaceMode: true,
-      isReentry: isDescent,
-      reentryIntensity: 0, // Moon has no atmosphere for plasma heating
-    };
+      let isReentry = false;
+      let reentryIntensity = 0;
+
+      if (body.hasReentryBurn && alt < atmoHeight) {
+        const atmo = body.getAtmosphereAtAltitude(alt);
+        if (radialVel < -12 && relSpeed > 150 && atmo.pressureRatio > 0.008) {
+          isReentry = true;
+          reentryIntensity = Math.min(
+            1,
+            (atmo.density * relSpeed) / (body.id === 'Mars' ? 45 : 260)
+          );
+        }
+      } else if (!body.hasAtmosphere && inSurfaceZone && alt < body.radius * 0.45 && radialVel < -10 && relSpeed > 35) {
+        // Airless descent warning (e.g. Moon landing approach) without atmospheric reentry burn
+        isReentry = true;
+        reentryIntensity = 0;
+      }
+
+      best = {
+        body,
+        bodyName: body.name,
+        bodyCenter: { x: st.x, y: st.y, z: st.z },
+        altitude: alt,
+        localUp: { x: nx, y: ny, z: nz },
+        surfaceMode: inSurfaceZone,
+        hasAtmosphere: body.hasAtmosphere,
+        hasReentryBurn: body.hasReentryBurn,
+        burnColor: body.atmosphere?.burnColor ?? 0xff7b29,
+        isReentry,
+        reentryIntensity,
+      };
+    }
   }
 
-  if (inEarthApproach) {
-    const invRE = rE > 1e-6 ? 1 / rE : 1;
-    const nx = pos.x * invRE;
-    const ny = pos.y * invRE;
-    const nz = pos.z * invRE;
-
-    const radialVel = vel.x * nx + vel.y * ny + vel.z * nz;
-    const speed = Math.hypot(vel.x, vel.y, vel.z);
-    const atmo = getAtmosphereAtAltitude(altEarth);
-    const isReentry =
-      altEarth < EARTH.atmosphereHeight &&
-      radialVel < -15 &&
-      speed > 180 &&
-      atmo.pressureRatio > 0.015;
-
-    const heatRaw = isReentry
-      ? Math.min(1, (atmo.pressureRatio * speed) / 280)
-      : 0;
-
-    return {
-      bodyName: 'Earth',
-      bodyCenter: { x: 0, y: 0, z: 0 },
-      altitude: altEarth,
-      localUp: { x: nx, y: ny, z: nz },
-      surfaceMode: true,
-      isReentry,
-      reentryIntensity: heatRaw,
-    };
-  }
-
-  // Outside surface envelope: still expose nearest body localUp for reference
-  if (rM <= MOON_SOI_RADIUS) {
-    const invRM = rM > 1e-6 ? 1 / rM : 1;
-    return {
-      bodyName: 'Moon',
-      bodyCenter: { x: moon.x, y: moon.y, z: moon.z },
-      altitude: altMoon,
-      localUp: { x: dxM * invRM, y: dyM * invRM, z: dzM * invRM },
-      surfaceMode: false,
-      isReentry: false,
-      reentryIntensity: 0,
-    };
-  }
-
-  const invRE = rE > 1e-6 ? 1 / rE : 1;
-  return {
-    bodyName: 'Earth',
-    bodyCenter: { x: 0, y: 0, z: 0 },
-    altitude: altEarth,
-    localUp: { x: pos.x * invRE, y: pos.y * invRE, z: pos.z * invRE },
-    surfaceMode: false,
-    isReentry: false,
-    reentryIntensity: 0,
-  };
+  return best;
 }

@@ -38,6 +38,7 @@
         <button class="warp-btn" data-warp="5">5x</button>
         <button class="warp-btn" data-warp="25">25x</button>
         <button class="warp-btn" data-warp="100">100x</button>
+        <button class="warp-btn" data-warp="1000">1000x</button>
       </div>
       <button id="hud-vessels-btn" class="tab-btn">Vessels (<span id="hud-entity-count">0</span>)</button>
       <span id="hud-sim-clock" class="mono-stat">T+00:00</span>
@@ -49,14 +50,24 @@
     <section id="flight-view" class="view-pane">
       <div id="three-host"></div>
 
-      <!-- Contextual Top Status (Only visible for alerts, reentry, or active nav burn) -->
+      <!-- Contextual Top Status (Only visible for alerts, reentry, warp, or active nav burn) -->
       <div class="hud-top-center">
+        <div id="hud-warp-pill" class="pill warp hidden">
+          <span id="hud-warp-text">WARPING</span>
+          <button id="hud-cancel-warp" class="pill-close" title="Cancel Warp">✕</button>
+        </div>
         <div id="hud-nav-pill" class="pill nav hidden"></div>
         <div id="hud-reentry-pill" class="pill reentry hidden">REENTRY</div>
         <div id="hud-alert-banner" class="alert-banner"></div>
       </div>
 
-      <!-- Toggleable Vessels & Fuel Drawer (Closed by default to keep screen clean) -->
+      <!-- Achievement Unlocked Toast -->
+      <div id="hud-achievement-toast" class="achievement-toast hidden">
+        <div class="ach-title" id="ach-toast-title">ACHIEVEMENT UNLOCKED</div>
+        <div class="ach-desc" id="ach-toast-desc"></div>
+      </div>
+
+      <!-- Toggleable Vessels, Fuel & Achievements Drawer -->
       <aside id="hud-vessels-drawer" class="panel vessels-drawer hidden">
         <div class="panel-header">
           <h2>Active Vessels</h2>
@@ -74,6 +85,13 @@
           </select>
         </div>
         <div id="hud-fuel-list" class="tank-list"></div>
+
+        <div class="drawer-divider"></div>
+        <div class="panel-header">
+          <h2>Landing Achievements</h2>
+          <span class="badge" id="hud-ach-count">0/4</span>
+        </div>
+        <div id="hud-ach-list" class="ach-list"></div>
       </aside>
 
       <!-- Corner Mini Map & Zoom -->
@@ -107,6 +125,7 @@
           </div>
 
           <button id="ctrl-engine-btn" class="btn btn-engine" title="Engine Ignition (Space)">IGNITE</button>
+          <button id="ctrl-gear-btn" class="btn btn-gear hidden" title="Toggle Landing Gear (G)">GEAR</button>
 
           <div class="wasd-mini" title="W/S Pitch · A/D Yaw · Q/E Roll">
             <span id="key-w" class="kdot">W</span>
@@ -125,11 +144,14 @@
         <button class="btn" data-map-focus="rocket">Rocket</button>
         <button class="btn" data-map-focus="earth">Earth</button>
         <button class="btn" data-map-focus="moon">Moon</button>
+        <button class="btn" data-map-focus="mars">Mars</button>
+        <button class="btn" data-map-focus="venus">Venus</button>
+        <button class="btn" data-map-focus="sun">Sun</button>
         <button class="btn" data-map-focus="system">System</button>
         <button id="map-zoom-in" class="icon-btn">+</button>
         <button id="map-zoom-out" class="icon-btn">-</button>
         <button id="map-clear-nav" class="btn hidden">Clear Nav</button>
-        <span id="map-nav-hint" class="map-hint">Click Moon or Earth to navigate</span>
+        <span id="map-nav-hint" class="map-hint">Click planet to navigate · Click trajectory/burn to warp</span>
       </div>
     </section>
 

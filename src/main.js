@@ -39,6 +39,15 @@ class SpaceFlightApp {
       {
         isMini: false,
         onNavChange: () => this.hud?.syncMapNavUI(),
+        onWarpRequest: (snap) => {
+          this.physics.setWarpTarget({
+            targetTime: snap.targetTime,
+            label: snap.label,
+            x: snap.x,
+            y: snap.y,
+            z: snap.z,
+          });
+        },
       }
     );
     this.miniMap = new OrbitalMapRenderer(
@@ -117,6 +126,9 @@ class SpaceFlightApp {
       } else if (k === 't') {
         const active = this.entityManager.getActive();
         if (active) active.toggleSAS();
+      } else if (k === 'g') {
+        const active = this.entityManager.getActive();
+        if (active) active.toggleGear();
       } else if (k === 'z') {
         const active = this.entityManager.getActive();
         if (active) active.setThrottle(1.0);

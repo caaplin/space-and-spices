@@ -1,32 +1,51 @@
-import { EARTH, MOON } from '../config/constants.js';
-import { getMoonState, MOON_SOI_RADIUS } from '../physics/GravityField.js';
+import { CELESTIAL_BODIES, EARTH, MOON } from '../config/constants.js';
+import { getAllBodyStates } from '../physics/GravityField.js';
 import { computeNavigationPlan } from '../physics/Navigation.js';
 import { predictTrajectory } from '../physics/OrbitMath.js';
 
 function formatAlt(m) {
   if (!Number.isFinite(m)) return 'ESC';
+  if (Math.abs(m) >= 1000000) return `${(m / 1000000).toFixed(2)} Mm`;
   if (Math.abs(m) >= 1000) return `${(m / 1000).toFixed(1)} km`;
   return `${Math.round(m)} m`;
 }
 
+function suggestWarpLabel(dtSec) {
+  if (dtSec > 900) return '1000x';
+  if (dtSec > 120) return '100x';
+  if (dtSec > 25) return '25x';
+  if (dtSec > 6) return '5x';
+  return '2x';
+}
+
 export class OrbitalMapRenderer {
-  constructor(canvas, entityManager, { isMini = false, onNavChange = null } = {}) {
+  constructor(
+    canvas,
+    entityManager,
+    { isMini = false, onNavChange = null, onWarpRequest = null } = {}
+  ) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.entityManager = entityManager;
     this.isMini = isMini;
     this.onNavChange = onNavChange;
+    this.onWarpRequest = onWarpRequest;
 
-    this.centerX = 0;
+    this.centerX = EARTH.orbitRadius;
     this.centerY = 0;
-    this.pixelsPerMeter = isMini ? 0.00048 : 0.0012;
-    this.minPPM = 0.00009;
+    this.pixelsPerMeter = isMini ? 0.00048 : 0.0011;
+    this.minPPM = 0.000006; // lets whole 42,000 km Mars orbit & Sun fit in System view
     this.maxPPM = 0.08;
     this.focusMode = isMini ? 'rocket' : 'earth';
 
     this._lastTrajTime = -1;
     this._cachedTrajectories = new Map();
     this.lastNavPlan = null;
+    this._lastSimTime = 0;
+
+    // Hover snap candidate for Time-Lapse Warp-To
+    this._hoverPos = null;
+    this._snapCandidate = null; // { px, py, targetTime, label, x, y, z }
 
     if (!isMini) {
       this._bindInteractions();
@@ -54,6 +73,11 @@ export class OrbitalMapRenderer {
     });
 
     window.addEventListener('pointermove', (e) => {
+      const rect = this.canvas.getBoundingClientRect();
+      this._hoverPos = {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+      };
       if (!dragging) return;
       const dx = e.clientX - lx;
       const dy = e.clientY - ly;
@@ -63,6 +87,11 @@ export class OrbitalMapRenderer {
       this.focusMode = 'free';
       this.centerX -= dx / this.pixelsPerMeter;
       this.centerY += dy / this.pixelsPerMeter;
+    });
+
+    this.canvas.addEventListener('pointerleave', () => {
+      this._hoverPos = null;
+      this._snapCandidate = null;
     });
 
     this.canvas.addEventListener(
@@ -83,7 +112,15 @@ export class OrbitalMapRenderer {
     const w = rect.width;
     const h = rect.height;
 
-    // 1. Check Rocket entity markers first
+    // 1. Snapped trajectory or burn point -> Time-lapse Warp here!
+    if (this._snapCandidate && Math.hypot(sx - this._snapCandidate.px, sy - this._snapCandidate.py) < 22) {
+      if (this.onWarpRequest) {
+        this.onWarpRequest(this._snapCandidate);
+      }
+      return;
+    }
+
+    // 2. Check Rocket markers
     let bestId = null;
     let bestDist = 16;
     for (const ent of this.entityManager.getAll()) {
@@ -100,28 +137,21 @@ export class OrbitalMapRenderer {
       return;
     }
 
-    // 2. Check Planet clicks (Moon & Earth) for orbital navigation target
+    // 3. Check clickable Celestial Bodies (Sun, Venus, Earth, Moon, Mars)
     const active = this.entityManager.getActive();
     if (!active) return;
 
-    const ex = w * 0.5 + (0 - this.centerX) * this.pixelsPerMeter;
-    const ey = h * 0.5 - (0 - this.centerY) * this.pixelsPerMeter;
-    const earthHitR = Math.max(18, EARTH.radius * this.pixelsPerMeter + 8);
-
-    const moon = getMoonState(this._lastSimTime || 0);
-    const mx = w * 0.5 + (moon.x - this.centerX) * this.pixelsPerMeter;
-    const my = h * 0.5 - (moon.y - this.centerY) * this.pixelsPerMeter;
-    const moonHitR = Math.max(20, MOON.radius * this.pixelsPerMeter + 12);
-
-    if (Math.hypot(sx - mx, sy - my) <= moonHitR) {
-      active.navTarget = active.navTarget === 'Moon' ? null : 'Moon';
-      if (this.onNavChange) this.onNavChange(active.navTarget);
-      return;
-    }
-
-    if (Math.hypot(sx - ex, sy - ey) <= earthHitR) {
-      active.navTarget = active.navTarget === 'Earth' ? null : 'Earth';
-      if (this.onNavChange) this.onNavChange(active.navTarget);
+    const states = getAllBodyStates(this._lastSimTime);
+    for (const body of ['Moon', 'Mars', 'Venus', 'Earth', 'Sun']) {
+      const st = states[body];
+      const bx = w * 0.5 + (st.x - this.centerX) * this.pixelsPerMeter;
+      const by = h * 0.5 - (st.y - this.centerY) * this.pixelsPerMeter;
+      const hitR = Math.max(18, st.body.radius * this.pixelsPerMeter + 10);
+      if (Math.hypot(sx - bx, sy - by) <= hitR) {
+        active.navTarget = active.navTarget === body ? null : body;
+        if (this.onNavChange) this.onNavChange(active.navTarget);
+        return;
+      }
     }
   }
 
@@ -134,16 +164,13 @@ export class OrbitalMapRenderer {
 
   setFocus(mode) {
     this.focusMode = mode;
-    if (mode === 'earth') {
-      this.pixelsPerMeter = 0.0016;
-    } else if (mode === 'system') {
-      this.focusMode = 'earth';
-      this.pixelsPerMeter = 0.00046;
-    } else if (mode === 'moon') {
-      this.pixelsPerMeter = 0.0026;
-    } else if (mode === 'rocket') {
-      this.pixelsPerMeter = 0.003;
-    }
+    if (mode === 'earth') this.pixelsPerMeter = 0.0014;
+    else if (mode === 'moon') this.pixelsPerMeter = 0.0024;
+    else if (mode === 'mars') this.pixelsPerMeter = 0.0018;
+    else if (mode === 'venus') this.pixelsPerMeter = 0.0014;
+    else if (mode === 'sun') this.pixelsPerMeter = 0.00003;
+    else if (mode === 'system') this.pixelsPerMeter = 0.0000095;
+    else if (mode === 'rocket') this.pixelsPerMeter = 0.0028;
   }
 
   resizeToDisplay() {
@@ -170,15 +197,24 @@ export class OrbitalMapRenderer {
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    const moon = getMoonState(simTime);
+    const states = getAllBodyStates(simTime);
     const active = this.entityManager.getActive();
 
     if (this.focusMode === 'earth') {
+      this.centerX = states.Earth.x;
+      this.centerY = states.Earth.y;
+    } else if (this.focusMode === 'moon') {
+      this.centerX = states.Moon.x;
+      this.centerY = states.Moon.y;
+    } else if (this.focusMode === 'mars') {
+      this.centerX = states.Mars.x;
+      this.centerY = states.Mars.y;
+    } else if (this.focusMode === 'venus') {
+      this.centerX = states.Venus.x;
+      this.centerY = states.Venus.y;
+    } else if (this.focusMode === 'sun' || this.focusMode === 'system') {
       this.centerX = 0;
       this.centerY = 0;
-    } else if (this.focusMode === 'moon') {
-      this.centerX = moon.x;
-      this.centerY = moon.y;
     } else if (this.focusMode === 'rocket' && active) {
       this.centerX = active.pos.x;
       this.centerY = active.pos.y;
@@ -187,121 +223,134 @@ export class OrbitalMapRenderer {
     const toScreenX = (wx) => w * 0.5 + (wx - this.centerX) * this.pixelsPerMeter;
     const toScreenY = (wy) => h * 0.5 - (wy - this.centerY) * this.pixelsPerMeter;
 
-    // Pumpkin Spice deep espresso night background
+    // Background
     ctx.fillStyle = this.isMini ? 'rgba(18, 10, 7, 0.88)' : '#0c0705';
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle copper range rings around Earth
-    const ex = toScreenX(0);
-    const ey = toScreenY(0);
-    ctx.strokeStyle = 'rgba(244, 148, 72, 0.08)';
-    ctx.lineWidth = 1;
-    for (const rKm of [100, 200, 300, 400]) {
-      const rPx = rKm * 1000 * this.pixelsPerMeter;
-      if (rPx > 20 && rPx < 4000) {
+    // Sun & Planetary Orbit Rings
+    const sxSun = toScreenX(0);
+    const sySun = toScreenY(0);
+
+    for (const body of CELESTIAL_BODIES) {
+      if (body.orbitRadius <= 0) continue;
+      const parentSt = body.parentId ? states[body.parentId] : states.Sun;
+      const cx = toScreenX(parentSt.x);
+      const cy = toScreenY(parentSt.y);
+      const rOrb = body.orbitRadius * this.pixelsPerMeter;
+      if (rOrb > 4 && rOrb < 40000) {
+        ctx.strokeStyle =
+          body.id === 'Moon'
+            ? 'rgba(235, 195, 160, 0.22)'
+            : 'rgba(249, 138, 60, 0.14)';
+        ctx.setLineDash([4, 6]);
         ctx.beginPath();
-        ctx.arc(ex, ey, rPx, 0, Math.PI * 2);
+        ctx.arc(cx, cy, rOrb, 0, Math.PI * 2);
         ctx.stroke();
+        ctx.setLineDash([]);
       }
     }
 
-    // Moon orbit path
-    ctx.strokeStyle = 'rgba(235, 195, 160, 0.20)';
-    ctx.setLineDash([4, 6]);
-    ctx.beginPath();
-    ctx.arc(ex, ey, MOON.orbitRadius * this.pixelsPerMeter, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    // Draw all 5 Celestial Bodies (realistic proportional radii!)
+    for (const body of CELESTIAL_BODIES) {
+      const st = states[body.id];
+      const bx = toScreenX(st.x);
+      const by = toScreenY(st.y);
+      const bodyR = Math.max(body.id === 'Sun' ? 6 : 3.5, body.radius * this.pixelsPerMeter);
 
-    // Earth Sunset Atmosphere glow
-    const atmoR = (EARTH.radius + EARTH.atmosphereHeight) * this.pixelsPerMeter;
-    const earthR = EARTH.radius * this.pixelsPerMeter;
-    const gradAtmo = ctx.createRadialGradient(ex, ey, earthR * 0.9, ex, ey, atmoR);
-    gradAtmo.addColorStop(0, 'rgba(249, 115, 22, 0.50)');
-    gradAtmo.addColorStop(1, 'rgba(249, 115, 22, 0.0)');
-    ctx.fillStyle = gradAtmo;
-    ctx.beginPath();
-    ctx.arc(ex, ey, atmoR, 0, Math.PI * 2);
-    ctx.fill();
+      // SOI ring (for planets & moon)
+      if (body.id !== 'Sun' && Number.isFinite(body.soiRadius)) {
+        const soiPx = body.soiRadius * this.pixelsPerMeter;
+        if (soiPx > 8 && soiPx < 2500) {
+          ctx.strokeStyle = 'rgba(214, 175, 140, 0.16)';
+          ctx.setLineDash([3, 4]);
+          ctx.beginPath();
+          ctx.arc(bx, by, soiPx, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
 
-    ctx.strokeStyle = 'rgba(251, 146, 60, 0.45)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(ex, ey, atmoR, 0, Math.PI * 2);
-    ctx.stroke();
+      // Atmosphere glow ring (if class has atmosphere)
+      if (body.hasAtmosphere) {
+        const atmoR = (body.radius + body.atmosphere.height) * this.pixelsPerMeter;
+        if (atmoR > bodyR + 1.5 && atmoR < 3000) {
+          const g = ctx.createRadialGradient(bx, by, bodyR * 0.85, bx, by, atmoR);
+          g.addColorStop(0, body.id === 'Venus' ? 'rgba(251, 191, 36, 0.45)' : 'rgba(249, 115, 22, 0.48)');
+          g.addColorStop(1, 'rgba(249, 115, 22, 0)');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(bx, by, atmoR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
 
-    // Earth body
-    ctx.fillStyle = '#3b4d3e';
-    ctx.beginPath();
-    ctx.arc(ex, ey, Math.max(2, earthR), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#fb923c';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    // Target highlight ring if Earth is selected as nav target
-    if (active?.navTarget === 'Earth') {
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 4]);
+      // Body disc
+      ctx.fillStyle = body.mapColor;
       ctx.beginPath();
-      ctx.arc(ex, ey, Math.max(8, earthR + 8), 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.arc(bx, by, bodyR, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (body.id === 'Sun') {
+        ctx.strokeStyle = '#fde68a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = 'rgba(253, 230, 200, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      // Selected navigation target ring
+      if (active?.navTarget === body.id) {
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(bx, by, bodyR + 8, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      if (!this.isMini) {
+        ctx.fillStyle = active?.navTarget === body.id ? '#fbbf24' : '#e6cbb3';
+        ctx.font = '600 11px Inter, system-ui, sans-serif';
+        ctx.fillText(body.name.toUpperCase(), bx + bodyR + 6, by + 4);
+      }
     }
 
-    // Launchpad marker
-    const padX = toScreenX(0);
-    const padY = toScreenY(EARTH.radius);
+    // Launchpad marker on Earth
+    const padX = toScreenX(states.Earth.x);
+    const padY = toScreenY(states.Earth.y + EARTH.radius);
     ctx.fillStyle = '#fbbf24';
     ctx.fillRect(padX - 2.5, padY - 2.5, 5, 5);
 
-    // Moon SOI & Moon body
-    const mx = toScreenX(moon.x);
-    const my = toScreenY(moon.y);
-    const soiR = MOON_SOI_RADIUS * this.pixelsPerMeter;
-    ctx.strokeStyle = 'rgba(214, 175, 140, 0.22)';
-    ctx.setLineDash([3, 4]);
-    ctx.beginPath();
-    ctx.arc(mx, my, soiR, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    const moonR = Math.max(3.5, MOON.radius * this.pixelsPerMeter);
-    ctx.fillStyle = '#bfa892';
-    ctx.beginPath();
-    ctx.arc(mx, my, moonR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#f3e3d3';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    if (active?.navTarget === 'Moon') {
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.arc(mx, my, Math.max(10, moonR + 8), 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    if (!this.isMini) {
-      ctx.fillStyle = active?.navTarget === 'Moon' ? '#fbbf24' : '#e6cbb3';
-      ctx.font = '600 11px Inter, system-ui, sans-serif';
-      ctx.fillText('MOON', mx + moonR + 7, my + 4);
-      ctx.fillStyle = active?.navTarget === 'Earth' ? '#fbbf24' : '#fdb985';
-      ctx.fillText('EARTH', ex + earthR + 7, ey + 4);
-    }
-
-    // Throttle trajectory prediction recomputation (~8Hz)
-    const shouldRecompute = realTimeSec - this._lastTrajTime > 0.12;
+    // Trajectories & Hover Snap Calculation
+    const shouldRecompute = realTimeSec - this._lastTrajTime > 0.14;
     if (shouldRecompute) {
       this._lastTrajTime = realTimeSec;
       this._cachedTrajectories.clear();
     }
 
     this.lastNavPlan = null;
+    this._snapCandidate = null;
+    let bestSnapDist = 18;
+
+    const considerSnap = (px, py, targetTime, label, wx, wy, wz, radiusLimit) => {
+      if (!this._hoverPos || targetTime <= simTime + 1) return;
+      const d = Math.hypot(this._hoverPos.x - px, this._hoverPos.y - py);
+      if (d <= radiusLimit && d < bestSnapDist) {
+        bestSnapDist = d;
+        this._snapCandidate = {
+          px,
+          py,
+          targetTime,
+          label,
+          x: wx,
+          y: wy,
+          z: wz,
+        };
+      }
+    };
 
     for (const ent of this.entityManager.getAll()) {
       const isActive = active && ent.id === active.id;
@@ -309,11 +358,13 @@ export class OrbitalMapRenderer {
       let traj = this._cachedTrajectories.get(ent.id);
       if (!traj) {
         traj = predictTrajectory(ent.pos, ent.vel, simTime, {
-          maxSteps: isActive ? 240 : 100,
+          maxSteps: isActive ? 240 : 90,
           dt: 2.2,
         });
         this._cachedTrajectories.set(ent.id, traj);
       }
+
+      const refStNow = states[traj.refBodyId] || states.Sun;
 
       if (traj.points.length > 1) {
         ctx.strokeStyle = isActive
@@ -325,18 +376,26 @@ export class OrbitalMapRenderer {
         ctx.beginPath();
         for (let i = 0; i < traj.points.length; i++) {
           const pt = traj.points[i];
-          const px = toScreenX(pt.x);
-          const py = toScreenY(pt.y);
+          const wx = refStNow.x + pt.rx;
+          const wy = refStNow.y + pt.ry;
+          const px = toScreenX(wx);
+          const py = toScreenY(wy);
           if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
+
+          if (isActive && !this.isMini && i > 1) {
+            considerSnap(px, py, pt.t, 'TRAJECTORY', wx, wy, refStNow.z + pt.rz, 13);
+          }
         }
         ctx.stroke();
       }
 
-      // Navigation Dotted Trajectory + Burn Point + Delta-V
+      // Navigation Dotted Trajectory + Burn Point
       if (isActive && ent.navTarget) {
         const nav = computeNavigationPlan(ent, ent.navTarget, simTime, traj);
         this.lastNavPlan = nav;
+
+        const navRef = states[nav?.transferRefBodyId || 'Earth'] || states.Sun;
 
         if (nav && nav.transferPoints && nav.transferPoints.length > 1) {
           ctx.save();
@@ -346,8 +405,12 @@ export class OrbitalMapRenderer {
           ctx.beginPath();
           for (let i = 0; i < nav.transferPoints.length; i++) {
             const pt = nav.transferPoints[i];
-            const px = toScreenX(pt.x);
-            const py = toScreenY(pt.y);
+            const wx =
+              nav.transferRefBodyId === 'Sun' ? pt.x : navRef.x + (pt.rx ?? 0);
+            const wy =
+              nav.transferRefBodyId === 'Sun' ? pt.y : navRef.y + (pt.ry ?? 0);
+            const px = toScreenX(wx);
+            const py = toScreenY(wy);
             if (i === 0) ctx.moveTo(px, py);
             else ctx.lineTo(px, py);
           }
@@ -356,11 +419,18 @@ export class OrbitalMapRenderer {
         }
 
         if (nav && nav.burnPoint && !this.isMini) {
-          const bx = toScreenX(nav.burnPoint.x);
-          const by = toScreenY(nav.burnPoint.y);
+          const bwx =
+            traj.refBodyId === 'Sun'
+              ? nav.burnPoint.x
+              : refStNow.x + (nav.burnPoint.rx ?? 0);
+          const bwy =
+            traj.refBodyId === 'Sun'
+              ? nav.burnPoint.y
+              : refStNow.y + (nav.burnPoint.ry ?? 0);
+          const bx = toScreenX(bwx);
+          const by = toScreenY(bwy);
 
-          // Pulsing burn node ring
-          const pulse = 6 + Math.sin(realTimeSec * 5) * 1.5;
+          const pulse = 6.5 + Math.sin(realTimeSec * 5) * 1.5;
           ctx.strokeStyle = '#fbbf24';
           ctx.lineWidth = 2;
           ctx.beginPath();
@@ -385,44 +455,49 @@ export class OrbitalMapRenderer {
             bx + 10,
             by - 6
           );
+
+          if (nav.burnPoint.t) {
+            // Burn point gets generous snap priority!
+            considerSnap(
+              bx,
+              by,
+              nav.burnPoint.t,
+              'BURN POINT',
+              bwx,
+              bwy,
+              0,
+              22
+            );
+          }
         }
       }
 
-      // Ap / Pe / Impact markers (only in full Map)
+      // Ap / Pe / Impact markers
       if (isActive && !this.isMini) {
         if (traj.apoapsis) {
-          this._drawNodeMarker(
-            ctx,
-            toScreenX(traj.apoapsis.x),
-            toScreenY(traj.apoapsis.y),
-            'Ap',
-            formatAlt(traj.apoapsis.alt),
-            '#fdba74'
-          );
+          const ax = refStNow.x + traj.apoapsis.rx;
+          const ay = refStNow.y + traj.apoapsis.ry;
+          const px = toScreenX(ax);
+          const py = toScreenY(ay);
+          this._drawNodeMarker(ctx, px, py, 'Ap', formatAlt(traj.apoapsis.alt), '#fdba74');
+          considerSnap(px, py, traj.apoapsis.t, 'APOAPSIS', ax, ay, 0, 16);
         }
         if (traj.periapsis) {
-          this._drawNodeMarker(
-            ctx,
-            toScreenX(traj.periapsis.x),
-            toScreenY(traj.periapsis.y),
-            'Pe',
-            formatAlt(traj.periapsis.alt),
-            '#fbbf24'
-          );
+          const ppx = refStNow.x + traj.periapsis.rx;
+          const ppy = refStNow.y + traj.periapsis.ry;
+          const px = toScreenX(ppx);
+          const py = toScreenY(ppy);
+          this._drawNodeMarker(ctx, px, py, 'Pe', formatAlt(traj.periapsis.alt), '#fbbf24');
+          considerSnap(px, py, traj.periapsis.t, 'PERIAPSIS', ppx, ppy, 0, 16);
         }
         if (traj.impact) {
-          this._drawNodeMarker(
-            ctx,
-            toScreenX(traj.impact.x),
-            toScreenY(traj.impact.y),
-            '✕',
-            `${traj.impact.body} Impact`,
-            '#f87171'
-          );
+          const px = toScreenX(refStNow.x + traj.impact.rx);
+          const py = toScreenY(refStNow.y + traj.impact.ry);
+          this._drawNodeMarker(ctx, px, py, '✕', `${traj.impact.body} Impact`, '#f87171');
         }
       }
 
-      // Rocket triangle icon
+      // Rocket triangle
       const rx = toScreenX(ent.pos.x);
       const ry = toScreenY(ent.pos.y);
 
@@ -432,7 +507,6 @@ export class OrbitalMapRenderer {
       const upX = 2 * (q.x * q.y - q.w * q.z);
       const upY = 1 - 2 * (q.x * q.x + q.z * q.z);
       ctx.rotate(Math.atan2(upX, upY));
-
       ctx.fillStyle = isActive ? (ent.hasProbe ? '#fff7ed' : '#fb7185') : '#c79d7c';
       ctx.beginPath();
       ctx.moveTo(0, -6.5);
@@ -449,6 +523,35 @@ export class OrbitalMapRenderer {
           : '10px Inter, system-ui, sans-serif';
         ctx.fillText(ent.name, rx + 9, ry + 3);
       }
+    }
+
+    // Draw Hover Snap-to-Warp Preview Marker
+    if (this._snapCandidate && !this.isMini) {
+      const s = this._snapCandidate;
+      const dt = Math.max(0, s.targetTime - simTime);
+      const warpTag = suggestWarpLabel(dt);
+
+      ctx.strokeStyle = '#fff7ed';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(s.px, s.py, 8, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(20, 11, 7, 0.92)';
+      ctx.strokeStyle = '#f97316';
+      ctx.lineWidth = 1;
+      const msg = `Warp to ${s.label} (${warpTag} · ${Math.round(dt)}s)`;
+      ctx.font = '600 11px Inter, system-ui, sans-serif';
+      const tw = ctx.measureText(msg).width + 16;
+      ctx.beginPath();
+      ctx.roundRect(s.px + 12, s.py - 14, tw, 24, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fef3c7';
+      ctx.fillText(msg, s.px + 20, s.py + 2);
+      this.canvas.style.cursor = 'pointer';
+    } else if (!this.isMini) {
+      this.canvas.style.cursor = 'grab';
     }
 
     ctx.restore();

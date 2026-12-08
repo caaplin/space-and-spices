@@ -840,3 +840,100 @@ input[type="range"] {
   font-size: 11px;
   color: var(--muted);
 }
+
+/* Visual Blueprint Silhouette Diagram */
+.bp-visual-diagram {
+  height: 146px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: radial-gradient(circle at 50% 50%, #24130b, #120906);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+.bp-svg {
+  width: 140px;
+  height: 140px;
+}
+
+/* Warp-to-Point Pill & Gear Button */
+.pill.warp {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(234, 88, 12, 0.90);
+  color: #fff7ed;
+  border-color: #fde68a;
+}
+.pill-close {
+  background: rgba(20, 10, 6, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-gear {
+  font-size: 11px;
+  padding: 6px 10px;
+  background: rgba(255, 224, 194, 0.06);
+}
+.btn-gear.deployed {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+/* Achievements Toast & Drawer List */
+.achievement-toast {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 18px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(180, 83, 9, 0.96), rgba(234, 88, 12, 0.96));
+  border: 1px solid #fde68a;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  text-align: center;
+  z-index: 35;
+}
+.ach-title {
+  font-weight: 800;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: #fef3c7;
+}
+.ach-desc {
+  font-size: 11px;
+  color: #ffedd5;
+  margin-top: 2px;
+}
+
+.ach-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ach-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(255, 224, 194, 0.03);
+  color: var(--muted);
+}
+.ach-row.unlocked {
+  background: rgba(74, 222, 128, 0.12);
+  color: var(--ok);
+  border: 1px solid rgba(74, 222, 128, 0.3);
+}

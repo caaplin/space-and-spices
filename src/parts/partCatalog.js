@@ -151,6 +151,29 @@ export const PART_CATALOG = {
     color: '#dfe5ee',
     description: 'Quad-mounted aerodynamic fins. Stabilizes ascent inside atmosphere.',
   },
+  landing_gear: {
+    id: 'landing_gear',
+    name: 'Touchdown Struts (x4)',
+    shortName: 'Landing Gear x4',
+    category: 'landing',
+    glbPath: 'assets/landing_gear.glb',
+    height: 1.85,
+    radius: 0.28,
+    dryMass: 160, // 4 x 40kg hydraulic struts
+    fuelCapacity: 0,
+    thrustSL: 0,
+    thrustVac: 0,
+    ispSL: 0,
+    ispVac: 0,
+    isProbe: false,
+    torque: 0,
+    radial: true,
+    radialCount: 4,
+    isLandingGear: true,
+    dragFactor: 1.03,
+    color: '#e68a2e',
+    description: 'Deployable quad shock-absorbing legs (G to toggle). Doubles safe landing speed.',
+  },
 };
 
 export const PART_ORDER = [
@@ -161,6 +184,7 @@ export const PART_ORDER = [
   'engine_main',
   'engine_vac',
   'fin_stabilizer',
+  'landing_gear',
 ];
 
 export function getPartDef(partId) {

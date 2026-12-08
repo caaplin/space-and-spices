@@ -2,7 +2,8 @@ import * as THREE from 'three';
 
 /**
  * Builds Three.js scene hierarchies for RocketEntity instances using Forma GLB parts,
- * plus animated engine exhaust plumes and Center-of-Mass marker.
+ * animated engine exhaust plumes, deployable landing gear pivots, CoM marker, and
+ * class-tinted atmospheric reentry plasma sheath.
  */
 export class RocketMeshBuilder {
   constructor(assetLoader) {
@@ -12,20 +13,27 @@ export class RocketMeshBuilder {
   buildRocketGroup(analysis) {
     const root = new THREE.Group();
     const engines = [];
+    const gearPivots = [];
 
     for (const p of analysis.placements) {
       if (p.radial) {
-        // Mount 4 symmetric radial fins around circumference at r = 0.98
         const count = p.def.radialCount || 4;
         for (let i = 0; i < count; i++) {
           const angle = (i / count) * Math.PI * 2;
-          const finPivot = new THREE.Group();
-          finPivot.position.set(0, p.yBottom, 0);
-          finPivot.rotation.y = angle;
-          const finMesh = this.assetLoader.instantiate(p.def.glbPath);
-          finMesh.position.set(0.96, 0, 0);
-          finPivot.add(finMesh);
-          root.add(finPivot);
+          const radialRoot = new THREE.Group();
+          radialRoot.position.set(0, p.yBottom, 0);
+          radialRoot.rotation.y = angle;
+
+          const hingePivot = new THREE.Group();
+          hingePivot.position.set(0.96, 0, 0);
+          const partMesh = this.assetLoader.instantiate(p.def.glbPath);
+          hingePivot.add(partMesh);
+          radialRoot.add(hingePivot);
+          root.add(radialRoot);
+
+          if (p.def.isLandingGear) {
+            gearPivots.push(hingePivot);
+          }
         }
         continue;
       }
@@ -43,7 +51,6 @@ export class RocketMeshBuilder {
       }
     }
 
-    // Subtle Center-of-Mass (CoM) marker ring (visible when toggled or in blueprint)
     const comGeom = new THREE.TorusGeometry(1.18, 0.035, 8, 32);
     const comMat = new THREE.MeshBasicMaterial({
       color: 0xffc83d,
@@ -56,7 +63,6 @@ export class RocketMeshBuilder {
     comMarker.visible = false;
     root.add(comMarker);
 
-    // Atmospheric Reentry Plasma Sheath (around rocket nose/upper body)
     const plasmaH = Math.max(4, analysis.totalHeight * 0.75);
     const plasmaGeom = new THREE.ConeGeometry(1.55, plasmaH, 24, 1, true);
     plasmaGeom.translate(0, analysis.totalHeight - plasmaH * 0.35, 0);
@@ -77,13 +83,13 @@ export class RocketMeshBuilder {
       engines,
       comMarker,
       reentryPlasma,
+      gearPivots,
     };
   }
 
   _createPlumeMesh(isVac) {
     const group = new THREE.Group();
 
-    // Base at y=0 (engine nozzle exit), tip pointing down (-Y)
     const hOuter = isVac ? 7.5 : 9.0;
     const g1 = new THREE.ConeGeometry(isVac ? 0.82 : 0.66, hOuter, 20, 1, true);
     g1.rotateX(Math.PI);
@@ -115,14 +121,18 @@ export class RocketMeshBuilder {
     const innerMesh = new THREE.Mesh(g2, innerMat);
     group.add(innerMesh);
 
-    group.userData.outerMesh = outerMesh;
-    group.userData.innerMesh = innerMesh;
     return group;
   }
 
   updateRocketVisual(visual, entity, timeSec, showCom = false) {
     visual.comMarker.visible = showCom;
     visual.comMarker.position.y = entity.comY;
+
+    // Smoothly animate landing gear deploy/retract around local Z hinge
+    const targetGearRot = entity.gearDeployed ? 0.0 : 1.35;
+    for (const gp of visual.gearPivots) {
+      gp.rotation.z += (targetGearRot - gp.rotation.z) * 0.18;
+    }
 
     const firing = entity.engineOn && entity.currentThrust > 10 && !entity.crashed;
     const flicker = 0.92 + 0.16 * Math.sin(timeSec * 48 + entity.id.length);
@@ -138,10 +148,12 @@ export class RocketMeshBuilder {
     }
 
     if (visual.reentryPlasma) {
-      const heat = entity.proximity?.reentryIntensity || 0;
+      const prox = entity.proximity;
+      const heat = prox?.hasReentryBurn ? prox.reentryIntensity || 0 : 0;
       visual.reentryPlasma.visible = heat > 0.03 && !entity.landed && !entity.crashed;
       if (visual.reentryPlasma.visible) {
-        visual.reentryPlasma.material.opacity = Math.min(0.75, heat * 0.65 * flicker);
+        visual.reentryPlasma.material.color.setHex(prox.burnColor ?? 0xff7b29);
+        visual.reentryPlasma.material.opacity = Math.min(0.78, heat * 0.68 * flicker);
         const pulse = 0.96 + 0.08 * Math.sin(timeSec * 36);
         visual.reentryPlasma.scale.set(pulse, 1, pulse);
       }
